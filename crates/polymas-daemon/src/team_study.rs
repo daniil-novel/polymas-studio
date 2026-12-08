@@ -160,18 +160,31 @@ async fn edit_member(
     )?;
     require(
         (1..=2).contains(&input.team_roles.len())
-            && input.team_roles.iter().all(|role| TEAM_ROLES.contains(&role.as_str()))
+            && input
+                .team_roles
+                .iter()
+                .all(|role| TEAM_ROLES.contains(&role.as_str()))
             && (input.team_roles.len() < 2 || input.team_roles[0] != input.team_roles[1]),
         "Выберите до двух разных командных ролей",
     )?;
     require(
         input.skills.len() <= 12
-            && input.skills.iter().all(|skill| !skill.trim().is_empty() && skill.len() <= 120),
+            && input
+                .skills
+                .iter()
+                .all(|skill| !skill.trim().is_empty() && skill.len() <= 120),
         "Можно указать до 12 навыков",
     )?;
-    let member = saved.value.members.iter_mut().find(|member| member.id == input.member_id)
+    let member = saved
+        .value
+        .members
+        .iter_mut()
+        .find(|member| member.id == input.member_id)
         .ok_or_else(|| Error::NotFound("Место в группе не найдено".into()))?;
-    require(member.portrait.version == input.portrait_version, "Версия портрета изменилась")?;
+    require(
+        member.portrait.version == input.portrait_version,
+        "Версия портрета изменилась",
+    )?;
     member.portrait = member.portrait.next(input.fields)?;
     member.team_roles = input.team_roles;
     member.skills = input.skills;
@@ -668,7 +681,11 @@ async fn execute_turn(
         serde_json::to_string(&study.case)?,
         study.context_version,
         serde_json::to_string(&study.settings)?,
-        serde_json::to_string(&actor.as_ref().map(|member| (&member.team_roles, &member.skills)))?,
+        serde_json::to_string(
+            &actor
+                .as_ref()
+                .map(|member| (&member.team_roles, &member.skills))
+        )?,
         turn.topic,
         serde_json::to_string(&relevant)?,
         serde_json::to_string(&review)?

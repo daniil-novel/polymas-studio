@@ -367,7 +367,10 @@ async fn scenario_member_keeps_its_own_portrait_roles_and_skills_across_a_pair()
         edited["value"]["members"][0]["portrait"],
         paired["value"]["members"][0]["portrait"]
     );
-    assert_eq!(paired["value"]["members"][0]["skills"][1], "Критерии выпуска");
+    assert_eq!(
+        paired["value"]["members"][0]["skills"][1],
+        "Критерии выпуска"
+    );
     let resolved = ok(
         &app,
         &format!("{path}/{id}/next"),
@@ -377,7 +380,10 @@ async fn scenario_member_keeps_its_own_portrait_roles_and_skills_across_a_pair()
     assert_eq!(resolved["value"]["step"], 1);
     let requests = capture.0.lock().unwrap();
     assert!(
-        requests[0].developer_instructions.as_ref().unwrap()
+        requests[0]
+            .developer_instructions
+            .as_ref()
+            .unwrap()
             .contains("подтверждённый пример")
     );
 }
