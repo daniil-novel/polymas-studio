@@ -20,12 +20,12 @@
 .study-chat header p { font-size: .79rem; line-height: 1.5; }
 .study-chat ol { height: 220px; overflow: auto; margin: 0; padding: 0; list-style: none; }
 .study-chat li { border-top: 1px solid var(--border, #2c3949); padding: 9px 5px; }
-.study-chat li.selected { outline: 1px solid #65dfbe; outline-offset: -1px; }
+.study-chat li.selected { outline: 1px solid var(--mint); outline-offset: -1px; }
 .study-chat li div { display: flex; justify-content: space-between; gap: 6px; flex-wrap: wrap; }
 .study-chat li span { font-size: .75rem; }
 .study-chat li p, .study-report p { white-space: pre-wrap; overflow-wrap: anywhere; }
-.study-warning { margin-top: 9px; border-color: #b38745; }
-.study-warning > strong { color: #e9b86c; }
+.study-warning { margin-top: 9px; border-color: var(--warning); }
+.study-warning > strong { color: var(--warning); }
 .study-decision { display: grid; gap: 7px; }
 .study-comparison td, .study-comparison th { padding: 6px 12px; text-align: left; }
 @media (max-width: 1000px) {
@@ -37,3 +37,7 @@
 
 .study-participants { margin-block: 12px; }
 .study-participants form { display: grid; gap: 8px; max-width: 720px; margin-block: 8px; }
+
+.study-fields { display: grid; grid-template-columns: repeat(auto-fit, minmax(200px, 1fr)); gap: 8px; padding-block: 8px; }
+.study-graph-canvas { height: 330px; margin-block: 8px; border: 1px solid var(--border); }
+.study-observer p { overflow-wrap: anywhere; }

@@ -13,7 +13,7 @@ from reportlab.pdfbase.ttfonts import TTFont
 from reportlab.platypus import Paragraph, SimpleDocTemplate
 
 
-def render(study):
+def render(study, metrics, comparison):
     paths = (os.environ.get("POLYMAS_REPORT_FONT"),
              "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf",
              r"C:\Windows\Fonts\arial.ttf",
@@ -38,6 +38,13 @@ def render(study):
     add("Наблюдатель " + study["observerStatus"])
     add("Участники " + ", ".join(member["name"] for member in study["members"]))
     add("Наблюдения и рекомендации", heading)
+    add("Решения с критерием: " + str(metrics["reasonedDecisions"]) + " из " + str(metrics["decisions"]))
+    add("Подтверждённые проверки пилота: " + str(metrics["pilotChecks"]) + " из 3")
+    add("Закрытые риски: " + str(metrics["resolvedRisks"]))
+    if comparison:
+        add("Парный прогон " + comparison["id"] + " · " + comparison["mode"])
+        add("Проверки пилота в парном прогоне: " + str(comparison["metrics"]["pilotChecks"]) + " из 3")
+    add(study.get("settings", {}).get("assumptions", "Учебное моделирование."))
     for warning in study["warnings"]:
         add(warning["code"] + " · " + warning["title"])
         add(warning["theory"] + ". " + warning["action"])
@@ -55,4 +62,5 @@ def render(study):
 
 
 if __name__ == "__main__":
-    sys.stdout.buffer.write(render(json.load(sys.stdin)))
+    data = json.load(sys.stdin)
+    sys.stdout.buffer.write(render(data["study"], data["metrics"], data["comparison"]))

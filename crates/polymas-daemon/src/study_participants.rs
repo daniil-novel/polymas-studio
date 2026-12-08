@@ -56,7 +56,9 @@ impl Relay {
         if !bool::from(key.as_bytes().ct_eq(self.credential.expose().as_bytes()))
             || (mutation && !same_origin)
         {
-            return Err(Error::Denied("Требуется защищённый корпоративный вход".into()));
+            return Err(Error::Denied(
+                "Требуется защищённый корпоративный вход".into(),
+            ));
         }
         let subject = headers
             .get("x-polymas-subject")
@@ -68,7 +70,9 @@ impl Relay {
 }
 
 fn valid_subject(subject: &str) -> bool {
-    !subject.is_empty() && subject.len() <= 255 && subject.bytes().all(|byte| byte.is_ascii_graphic())
+    !subject.is_empty()
+        && subject.len() <= 255
+        && subject.bytes().all(|byte| byte.is_ascii_graphic())
 }
 
 fn subject_key(subject: &str) -> String {
@@ -94,7 +98,9 @@ async fn authorize(
     mut request: Request,
     next: Next,
 ) -> std::result::Result<Response, ApiError> {
-    let relay = state.participant_relay.as_ref()
+    let relay = state
+        .participant_relay
+        .as_ref()
         .ok_or_else(|| Error::NotFound("Подключение сотрудников не настроено".into()))?;
     let subject = relay.authenticate(request.headers(), request.method() == Method::POST)?;
     request.extensions_mut().insert(Participant(subject));
@@ -133,11 +139,14 @@ async fn bind(
     Path(id): Path<String>,
     Json(input): Json<Binding>,
 ) -> std::result::Result<Json<Value>, ApiError> {
-    let relay = state.participant_relay.as_ref()
-        .ok_or_else(|| Error::Conflict("Настройте HTTPS origin и корпоративный OIDC-шлюз".into()))?;
+    let relay = state.participant_relay.as_ref().ok_or_else(|| {
+        Error::Conflict("Настройте HTTPS origin и корпоративный OIDC-шлюз".into())
+    })?;
     let mut saved = team_study::read(&state, &id).await?;
     require(
-        saved.value.mode == Mode::Hybrid && !saved.value.completed && saved.revision == input.revision,
+        saved.value.mode == Mode::Hybrid
+            && !saved.value.completed
+            && saved.revision == input.revision,
         "Связать участника можно с актуальным гибридным прогоном",
     )?;
     let mut engine = state.engine.lock().await;
@@ -147,11 +156,21 @@ async fn bind(
             || (0, Bindings::new()),
             |record| (record.revision, record.value),
         );
-        let member = saved.value.members.iter_mut().find(|member| member.id == input.member_id)
+        let member = saved
+            .value
+            .members
+            .iter_mut()
+            .find(|member| member.id == input.member_id)
             .ok_or_else(|| Error::NotFound("Место в команде не найдено".into()))?;
         if let Some(subject) = &input.subject {
-            require(valid_subject(subject), "Введите точный идентификатор sub из корпоративного OIDC")?;
-            require(!input.grade.trim().is_empty() && input.grade.len() <= 80, "Укажите грейд")?;
+            require(
+                valid_subject(subject),
+                "Введите точный идентификатор sub из корпоративного OIDC",
+            )?;
+            require(
+                !input.grade.trim().is_empty() && input.grade.len() <= 80,
+                "Укажите грейд",
+            )?;
             let key = subject_key(subject);
             require(
                 bindings.get(&key).is_none_or(|seat| seat == &member.id),
@@ -183,21 +202,35 @@ async fn page() -> Html<&'static str> {
 }
 
 async fn script() -> impl IntoResponse {
-    ([(header::CONTENT_TYPE, "text/javascript; charset=utf-8")],
-        include_str!("../assets/study-participant.js"))
+    (
+        [(header::CONTENT_TYPE, "text/javascript; charset=utf-8")],
+        include_str!("../assets/study-participant.js"),
+    )
 }
 
 async fn membership(
     state: &AppState,
     id: &str,
     subject: &Participant,
-) -> Result<(i64, String, polymas_core::storage::Stored<polymas_core::team_study::Study>)> {
+) -> Result<(
+    i64,
+    String,
+    polymas_core::storage::Stored<polymas_core::team_study::Study>,
+)> {
     let engine = state.engine.lock().await;
-    let saved = engine.workspace.db.get::<Bindings>(BINDINGS, id)?
+    let saved = engine
+        .workspace
+        .db
+        .get::<Bindings>(BINDINGS, id)?
         .ok_or_else(|| Error::Denied("Место для аккаунта не назначено".into()))?;
-    let member = saved.value.get(&subject.0)
+    let member = saved
+        .value
+        .get(&subject.0)
         .ok_or_else(|| Error::Denied("Место для аккаунта не назначено".into()))?;
-    let study = engine.workspace.db.get(team_study::RUNS, id)?
+    let study = engine
+        .workspace
+        .db
+        .get(team_study::RUNS, id)?
         .ok_or_else(|| Error::NotFound("Прогон не найден".into()))?;
     Ok((saved.revision, member.clone(), study))
 }
@@ -209,7 +242,10 @@ async fn view(
 ) -> std::result::Result<Json<Value>, ApiError> {
     let (_, member_id, saved) = membership(&state, &id, &subject).await?;
     let member = saved.value.member(&member_id)?;
-    let records: Vec<_> = saved.value.records.iter()
+    let records: Vec<_> = saved
+        .value
+        .records
+        .iter()
         .filter(|record| record.channel == member.channel)
         .collect();
     let turn = team_study::turn_for(&saved.value, &member_id);
@@ -274,8 +310,9 @@ async fn message(
     engine.workspace.db.transaction(|tx| {
         let current = tx.get::<Bindings>(BINDINGS, &id)?;
         require(
-            current.is_some_and(|entry| entry.revision == binding_version
-                && entry.value.get(&subject.0) == Some(&member_id)),
+            current.is_some_and(|entry| {
+                entry.revision == binding_version && entry.value.get(&subject.0) == Some(&member_id)
+            }),
             "Права участника изменились",
         )?;
         tx.put(team_study::RUNS, &id, saved.revision, &saved.value)
@@ -291,13 +328,21 @@ async fn export(
     let (_, member_id, saved) = membership(&state, &id, &subject).await?;
     let member = saved.value.member(&member_id)?;
     let mut rows = Vec::new();
-    for record in saved.value.records.iter().filter(|row| row.channel == member.channel) {
+    for record in saved
+        .value
+        .records
+        .iter()
+        .filter(|row| row.channel == member.channel)
+    {
         rows.push(serde_json::to_string(record)?);
     }
     Ok((
         [
             (header::CONTENT_TYPE, "text/plain; charset=utf-8"),
-            (header::CONTENT_DISPOSITION, "attachment; filename=team-chat.log"),
+            (
+                header::CONTENT_DISPOSITION,
+                "attachment; filename=team-chat.log",
+            ),
         ],
         rows.join("\n"),
     ))

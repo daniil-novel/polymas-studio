@@ -50,3 +50,21 @@ fn risk_checked_before_gate_has_no_unanswered_signal() {
             .any(|w| w.code == "PSY-VOICE-01")
     );
 }
+
+#[test]
+fn temporary_team_returns_members_to_permanent_channels() {
+    use polymas_core::team_study::{CaseStudy, Collaboration, Mode, Study};
+    let mut study = Study::new(CaseStudy::default(), Mode::Intervention, &Default::default()).unwrap();
+    study.settings.collaboration = Collaboration::Flash;
+    assert_eq!(study.member("qa1").unwrap().channel, "operations");
+    study.start_flash();
+    assert_eq!(study.member("qa1").unwrap().channel, "flash");
+    assert_eq!(study.member("d4").unwrap().channel, "flash");
+    assert_eq!(study.member("a3").unwrap().channel, "flash");
+    study.start_flash();
+    assert_eq!(study.context_version, 2);
+    study.close_flash();
+    assert_eq!(study.member("qa1").unwrap().channel, "operations");
+    assert_eq!(study.member("d4").unwrap().channel, "platform");
+    assert_eq!(study.member("a3").unwrap().channel, "integrations");
+}

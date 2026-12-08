@@ -98,7 +98,11 @@ async fn serve() -> Result<()> {
         (Some(origin), Some(credential)) => state.with_participant_relay(
             polymas_daemon::study_participants::Relay::new(origin, credential)?,
         ),
-        _ => return Err(Error::Validation("Укажите оба параметра OIDC-шлюза участников".into())),
+        _ => {
+            return Err(Error::Validation(
+                "Укажите оба параметра OIDC-шлюза участников".into(),
+            ));
+        }
     };
     if let Some(seconds) = adoption_timeout {
         state.require_adoption();

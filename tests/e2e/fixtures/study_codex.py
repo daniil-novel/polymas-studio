@@ -17,7 +17,11 @@ elif args and args[0] == "exec":
         message = "План задаёт контроль нагрузки и безопасный откат."
     else:
         message = "Учебная реплика по условиям ограниченного выпуска."
-    reply = {"message": message, "confirmed": confirmed, "criterion": ""}
+    criterion = ""
+    if "Ход: Проверка " in prompt:
+        confirmed = True
+        criterion = prompt.split("Ход: Проверка ", 1)[1].split(".", 1)[0]
+    reply = {"message": message, "confirmed": confirmed, "criterion": criterion}
     events = [
         {"type": "thread.started", "thread_id": str(uuid.uuid4())},
         {"type": "turn.started"},

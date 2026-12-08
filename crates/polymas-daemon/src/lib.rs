@@ -15,8 +15,8 @@ pub mod knowledge_api;
 pub mod recording_api;
 pub mod run_api;
 pub mod runtime;
-mod study_pdf;
 pub mod study_participants;
+mod study_pdf;
 pub mod team_study;
 use axum::{
     Json, Router,

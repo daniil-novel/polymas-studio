@@ -96,7 +96,10 @@ async fn scenario_replay_preserves_warning_evidence_chat_authors_and_report() {
     )
     .await;
     assert_eq!(study["value"]["members"].as_array().unwrap().len(), 19);
-    let path = format!("/api/team-studies/{}", study["value"]["id"].as_str().unwrap());
+    let path = format!(
+        "/api/team-studies/{}",
+        study["value"]["id"].as_str().unwrap()
+    );
     let next = format!("{path}/next");
     let decision = format!("{path}/decision");
     assert!(
@@ -125,27 +128,45 @@ async fn scenario_replay_preserves_warning_evidence_chat_authors_and_report() {
     )
     .await;
     assert_eq!(study["value"]["transferred"], true);
-    for _ in 0..3 {
+    for _ in 0..25 {
+        if study["value"]["completed"] == true {
+            break;
+        }
         study = ok(&app, &next, Some(json!({"revision":study["revision"]}))).await;
     }
     assert_eq!(study["value"]["completed"], true);
     assert_eq!(study["value"]["channels"]["pilot"], "Пилот");
+    let rows = study["value"]["records"].as_array().unwrap();
+    let active_agents: std::collections::BTreeSet<_> = rows
+        .iter()
+        .filter(|row| row["source"] == "agent")
+        .map(|row| row["actor"].as_str().unwrap())
+        .collect();
+    assert_eq!(active_agents.len(), 19);
+    assert_eq!(study["value"]["contextVersion"], 2);
+    assert_eq!(study["value"]["phase"], "adjourning");
 
     {
         let requests = capture.0.lock().unwrap();
-        let observer: Vec<_> = requests.iter().filter(|request| request.model.is_some()).collect();
+        let observer: Vec<_> = requests
+            .iter()
+            .filter(|request| request.model.is_some())
+            .collect();
         assert_eq!(observer.len(), 2);
         let args = build_arguments(observer[0]).unwrap().join(" ");
         for setting in ["gpt-6.2-sol", "model_reasoning_effort=", "service_tier="] {
             assert!(args.contains(setting), "{args}");
         }
-        assert!(requests[9].prompt.contains("Руководитель пилота: Developer 6"));
+        assert!(
+            requests[9]
+                .prompt
+                .contains("Руководитель пилота: Developer 6")
+        );
     }
 
     drop(app);
-    let reopened = router(
-        AppState::new(Engine::open(temp.path()).unwrap(), OWNER.into(), vec![]).unwrap(),
-    );
+    let reopened =
+        router(AppState::new(Engine::open(temp.path()).unwrap(), OWNER.into(), vec![]).unwrap());
     let replay = ok(&reopened, &path, None).await;
     assert_eq!(replay, study);
     let log = ok(&reopened, &format!("{path}/export/log"), None).await;
@@ -160,6 +181,7 @@ async fn scenario_replay_preserves_warning_evidence_chat_authors_and_report() {
     assert!(rows.iter().any(|row| row["criterion"] == "PSY-LEAD-01"));
     let plain = ok(&reopened, &format!("{path}/export/txt"), None).await;
     assert!(plain["text"].as_str().unwrap().contains("E5 "));
+    assert_eq!(rows[4]["studyId"], study["value"]["id"]);
     if std::env::var_os("POLYMAS_TEST_PDF").is_some() {
         let pdf = ok(&reopened, &format!("{path}/export/pdf"), None).await;
         let bytes: Vec<u8> = serde_json::from_value(pdf["bytes"].clone()).unwrap();
@@ -231,7 +253,9 @@ async fn hybrid_waits_for_the_scoped_author_and_persists_the_response() {
     assert_eq!(pending["value"]["step"], 0);
     for (key, subject) in [("", "fixture-sub"), (RELAY, "other-account")] {
         assert_eq!(
-            participant(&app, &guest, key, subject, ORIGIN, None).await.0,
+            participant(&app, &guest, key, subject, ORIGIN, None)
+                .await
+                .0,
             StatusCode::FORBIDDEN,
         );
     }
@@ -239,12 +263,26 @@ async fn hybrid_waits_for_the_scoped_author_and_persists_the_response() {
     assert_eq!(status, StatusCode::OK);
     assert_eq!(own["member"]["role"], "PO");
     assert!(
-        own["records"].as_array().unwrap().iter().all(|row| row["channel"] == "product")
+        own["records"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|row| row["channel"] == "product")
     );
-    let reply = json!({"revision":own["revision"],"text":"Цель и критерии согласованы","respond":true});
+    let reply =
+        json!({"revision":own["revision"],"text":"Цель и критерии согласованы","respond":true});
     for origin in ["", "https://unrelated.invalid"] {
         assert_eq!(
-            participant(&app, &guest, RELAY, "fixture-sub", origin, Some(reply.clone())).await.0,
+            participant(
+                &app,
+                &guest,
+                RELAY,
+                "fixture-sub",
+                origin,
+                Some(reply.clone())
+            )
+            .await
+            .0,
             StatusCode::FORBIDDEN,
         );
     }
@@ -254,4 +292,28 @@ async fn hybrid_waits_for_the_scoped_author_and_persists_the_response() {
     assert_eq!(next["value"]["step"], 1);
     assert_eq!(next["value"]["records"][2]["source"], "human");
     assert_eq!(next["value"]["waitingFor"], Value::Null);
+}
+
+#[tokio::test]
+async fn independent_drafts_are_hidden_until_the_shared_review() {
+    let root = tempfile::tempdir().unwrap();
+    let state = AppState::new(Engine::open(root.path()).unwrap(), OWNER.into(), vec![]).unwrap();
+    let capture = Arc::new(StudyExecutor::default());
+    *state.runtime_options.write().await = Some(RuntimeOptions::new(capture.clone(), 1).unwrap());
+    let app = router(state);
+    let path = "/api/team-studies";
+    let template = ok(&app, path, None).await;
+    let mut study = ok(
+        &app,
+        path,
+        Some(json!({"case":template["case"],"mode":"baseline","settings":{"collaboration":"independent"}})),
+    )
+    .await;
+    let next = format!("{path}/{}/next", study["value"]["id"].as_str().unwrap());
+    for _ in 0..5 {
+        study = ok(&app, &next, Some(json!({"revision":study["revision"]}))).await;
+    }
+    let requests = capture.0.lock().unwrap();
+    assert!(!requests[3].prompt.contains("\"kind\":\"independent_draft\""));
+    assert_eq!(requests[4].prompt.matches("\"kind\":\"independent_draft\"").count(), 2);
 }

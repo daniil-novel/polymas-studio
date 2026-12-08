@@ -96,3 +96,44 @@ test('a participant supplies a result through the scoped browser page', async ({
   await expect(page.getByText('Ожидается ответ PO')).toHaveCount(0);
   await employee.screenshot({ path: test.info().outputPath('team-participant.png'), fullPage: true });
 });
+
+test('portrait editor keeps free-form data per agent instance after reload', async ({ page, request }) => {
+  const token = process.env.POLYMAS_STUDY_E2E_TOKEN;
+  test.skip(!token, 'Requires the isolated daemon fixture');
+  const headers = { Authorization: 'Bearer ' + token };
+  const existing = await (await request.get('/api/state', { headers })).json();
+  const configure = async (revision: number, command: object) => {
+    const response = await request.post('/api/configure', { headers, data: { revision, command } });
+    expect(response.ok(), await response.text()).toBe(true);
+    return response.json();
+  };
+  const role = await configure(existing.config.revision, {
+    type: 'create_role', draft: { name: 'Портрет QA', instruction: 'Проверяйте критерии.' },
+  });
+  await configure(role.revision, {
+    type: 'create_agents',
+    key: 'study-browser-portraits',
+    request: { roleId: role.result.id, roleVersion: 1, count: 2, namePattern: 'Портрет QA {n}' },
+  });
+
+  await page.goto('/#connect=' + encodeURIComponent(token ?? ''));
+  await page.getByRole('button', { name: 'Агенты', exact: true }).click();
+  await page.getByRole('button', { name: /^Экземпляры / }).click();
+  await page.getByRole('button', { name: 'Портрет Портрет QA 1', exact: true }).click();
+  const dialog = page.getByRole('dialog', { name: 'Портрет агента' });
+  await expect(dialog.locator('textarea')).toHaveCount(46);
+  await dialog.getByLabel('Возраст', { exact: true }).fill('Около 30 лет');
+  const note = 'Спрашивает "почему?"\nСохраняет обратную связь';
+  await dialog.getByLabel('Дополнительное описание', { exact: true }).fill(note);
+  await expect(dialog.getByRole('region', { name: 'Предпросмотр инструкции' })).toContainText('Около 30 лет');
+  await page.screenshot({ path: test.info().outputPath('team-portrait.png'), fullPage: true });
+  await dialog.getByRole('button', { name: 'Сохранить портрет' }).click();
+  await expect(dialog).toHaveCount(0);
+  await page.getByRole('button', { name: 'Портрет Портрет QA 2', exact: true }).click();
+  await expect(dialog.getByLabel('Дополнительное описание', { exact: true })).toHaveValue('');
+  await page.reload();
+  await page.getByRole('button', { name: 'Агенты', exact: true }).click();
+  await page.getByRole('button', { name: /^Экземпляры / }).click();
+  await page.getByRole('button', { name: 'Портрет Портрет QA 1', exact: true }).click();
+  await expect(dialog.getByLabel('Дополнительное описание', { exact: true })).toHaveValue(note);
+});
