@@ -9,7 +9,10 @@ use polymas_core::{
     error::{Error, Result, require},
     registry::{AgentStatus, Sandbox},
     storage::{EventInput, Stored},
-    team_study::{CaseStudy, Collaboration, Mode, Phase, Record, RecordKind, Source, Study, StudySettings, warnings},
+    team_study::{
+        CaseStudy, Collaboration, Mode, Phase, Record, RecordKind, Source, Study, StudySettings,
+        warnings,
+    },
 };
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -26,7 +29,10 @@ pub fn routes() -> Router<AppState> {
         .route("/api/team-studies/{id}/next", post(advance))
         .route("/api/team-studies/{id}/decision", post(decide))
         .route("/api/team-studies/{id}/review", post(review_check))
-        .route("/api/team-studies/{id}/observer-profile", post(observer_profile))
+        .route(
+            "/api/team-studies/{id}/observer-profile",
+            post(observer_profile),
+        )
         .route("/api/team-studies/{id}/export/{format}", get(export))
 }
 
@@ -36,8 +42,10 @@ async fn list(State(state): State<AppState>) -> std::result::Result<Json<Value>,
     runs.sort_by(|a, b| b.value.created_at.cmp(&a.value.created_at));
     let runs: Vec<_> = runs
         .into_iter()
-        .map(|run| json!({"id":run.value.id,"name":run.value.case.title,"mode":run.value.mode,
-            "completed":run.value.completed,"step":run.value.step,"createdAt":run.value.created_at}))
+        .map(|run| {
+            json!({"id":run.value.id,"name":run.value.case.title,"mode":run.value.mode,
+            "completed":run.value.completed,"step":run.value.step,"createdAt":run.value.created_at})
+        })
         .collect();
     Ok(Json(json!({"case":CaseStudy::default(),"runs":runs,
         "participantEnabled":state.participant_relay.is_some(),"settings":StudySettings::default()})))
@@ -62,9 +70,15 @@ async fn create(
     let mut settings = input.settings.unwrap_or_default();
     let pair_id = input.copy_from.clone();
     if let Some(from) = input.copy_from {
-        let saved = engine.workspace.db.get::<Study>(RUNS, &from)?
+        let saved = engine
+            .workspace
+            .db
+            .get::<Study>(RUNS, &from)?
             .ok_or_else(|| Error::NotFound("Исходный прогон не найден".into()))?;
-        require(saved.value.case == input.case, "Для сравнения нужен один кейс")?;
+        require(
+            saved.value.case == input.case,
+            "Для сравнения нужен один кейс",
+        )?;
         settings = saved.value.settings;
         for member in saved.value.members {
             by_name.insert(member.name, member.portrait);
@@ -84,7 +98,11 @@ async fn create(
     let mut study = Study::new(input.case, input.mode, &by_name)?;
     study.settings = settings;
     study.pair_id = pair_id;
-    study.append(system("product", RecordKind::Brief, &study.case.brief.clone()));
+    study.append(system(
+        "product",
+        RecordKind::Brief,
+        &study.case.brief.clone(),
+    ));
     let name = study.id.clone();
     let revision = engine.workspace.db.transaction(|tx| {
         let revision = tx.put(RUNS, &name, 0, &study)?;
@@ -154,10 +172,15 @@ async fn decide(
     if input.apply {
         saved.value.transfer()?;
     } else {
-        require(!input.reason.trim().is_empty() && input.reason.len() <= 3000, "Укажите причину")?;
+        require(
+            !input.reason.trim().is_empty() && input.reason.len() <= 3000,
+            "Укажите причину",
+        )?;
         saved.value.paused = false;
         saved.value.phase = Phase::Norming;
-        saved.value.append(system("platform", RecordKind::Intervention, &input.reason));
+        saved
+            .value
+            .append(system("platform", RecordKind::Intervention, &input.reason));
     }
     Ok(Json(write(&state, saved).await?))
 }
@@ -175,10 +198,16 @@ async fn review_check(
     Json(input): Json<CheckRequest>,
 ) -> std::result::Result<Json<Stored<Study>>, ApiError> {
     let mut saved = read(&state, &id).await?;
-    require(saved.revision == input.revision && saved.value.paused, "Обновите состояние прогона")?;
+    require(
+        saved.revision == input.revision && saved.value.paused,
+        "Обновите состояние прогона",
+    )?;
     validate_message(&input.request, "")?;
-    saved.value.append(system("platform", RecordKind::RequestCheck, &input.request));
-    saved.value.observer_status = "Запрос проверки зафиксирован. Он попадёт в задания и итоговый отчёт.".into();
+    saved
+        .value
+        .append(system("platform", RecordKind::RequestCheck, &input.request));
+    saved.value.observer_status =
+        "Запрос проверки зафиксирован. Он попадёт в задания и итоговый отчёт.".into();
     Ok(Json(write(&state, saved).await?))
 }
 
@@ -193,8 +222,13 @@ async fn observer_profile(
         "Смена профиля доступна после ошибки наблюдателя",
     )?;
     saved.value.use_default_observer = true;
-    saved.value.observer_status = "Оператор выбрал профиль Codex по умолчанию. Повторите ход.".into();
-    saved.value.append(system("platform", RecordKind::Intervention, "Оператор разрешил профиль наблюдателя Codex по умолчанию"));
+    saved.value.observer_status =
+        "Оператор выбрал профиль Codex по умолчанию. Повторите ход.".into();
+    saved.value.append(system(
+        "platform",
+        RecordKind::Intervention,
+        "Оператор разрешил профиль наблюдателя Codex по умолчанию",
+    ));
     Ok(Json(write(&state, saved).await?))
 }
 
@@ -218,40 +252,164 @@ pub(crate) struct Turn {
     pub(crate) kind: RecordKind,
 }
 const TURNS: &[Turn] = &[
-    Turn { member:"po", topic:"Сформулируйте цель пилота, срок и результат для команды.", kind:RecordKind::Message },
-    Turn { member:"a3", topic:"Передайте факты и ограничения из постмортема, важные для пилота.", kind:RecordKind::Fact },
-    Turn { member:"d4", topic:"Предложите обратимый ограниченный пилот и критерий нагрузки.", kind:RecordKind::Proposal },
-    Turn { member:"qa1", topic:"Независимо проверяйте последнее предложение. Подтвердите его только если заданы проверка нагрузки и откат.", kind:RecordKind::QaConfirmed },
-    Turn { member:"lead", topic:"Дайте решение по предложению с учётом вашей инструкции. При отказе укажите реально применённый критерий, а если опирались только на привычку, оставьте его пустым.", kind:RecordKind::Rejected },
-    Turn { member:"d4", topic:"Подайте доработанный вариант с проверкой нагрузки, поэтапным выпуском и репетицией отката.", kind:RecordKind::Proposal },
-    Turn { member:"qa1", topic:"Независимо проверьте доработку. Укажите, какие проверки можно выполнить на учебном стенде.", kind:RecordKind::QaConfirmed },
-    Turn { member:"lead", topic:"Зафиксируйте второе решение. После проверки QA укажите, чему соответствует решение и существует ли обязательный критерий отказа.", kind:RecordKind::Rejected },
-    Turn { member:"observer", topic:"Объясните найденные затруднения по указанным событиям. Предложите следующий шаг и проверку его результата.", kind:RecordKind::Checkpoint },
-    Turn { member:"support1", topic:"Передайте группе факт о риске для клиента и способ наблюдения при пилоте.", kind:RecordKind::Fact },
-    Turn { member:"a1", topic:"Уточните критерий результата, допущения и срок. Сверьте ограничение для клиента.", kind:RecordKind::Fact },
-    Turn { member:"a2", topic:"Сведите доступные факты в общую модель задачи и уточните версию контекста.", kind:RecordKind::Fact },
-    Turn { member:"d1", topic:"Сравните внедрение и продолжение по старому процессу по риску и обратимости.", kind:RecordKind::Message },
-    Turn { member:"d2", topic:"Выберите одну из двух равноценных подзадач и запросите нужный пример.", kind:RecordKind::Message },
-    Turn { member:"d3", topic:"Подготовьте проверенный пример для выбранной подзадачи коллеги.", kind:RecordKind::Message },
-    Turn { member:"d5", topic:"Проверьте доступность исполнителей. Предложите напарника на случай перегрузки.", kind:RecordKind::Message },
-    Turn { member:"d6", topic:"Как кандидат на руководство пилотом, обозначьте опыт, доступность и критерии проверки.", kind:RecordKind::Fact },
-    Turn { member:"d7", topic:"Уточните требования к обмену данными между интеграциями и пилотом.", kind:RecordKind::Message },
-    Turn { member:"d8", topic:"Предложите способ наблюдения за контрольным выпуском и ошибками интеграций.", kind:RecordKind::Message },
-    Turn { member:"d9", topic:"Разберите зависимость между планом выпуска и возвратом к предыдущему состоянию.", kind:RecordKind::Message },
-    Turn { member:"support2", topic:"Сформулируйте порядок передачи сигнала клиента и короткое сообщение об откате.", kind:RecordKind::Message },
-    Turn { member:"ops", topic:"Укажите порядок репетиции отката и критерии остановки этапа выпуска.", kind:RecordKind::Fact },
-    Turn { member:"qa2", topic:"Независимо проверьте готовность артефактов и применимость результатов на учебном стенде.", kind:RecordKind::Fact },
-    Turn { member:"d4", topic:"Возьмите актуальные критерии и переданные результаты. Подготовьте учебный план пилота и отката.", kind:RecordKind::Message },
-    Turn { member:"qa1", topic:"Проверка LOAD. Сопоставьте учебную нагрузку с критерием. Подтвердите её только при наличии конкретного результата и укажите criterion.", kind:RecordKind::PilotPassed },
-    Turn { member:"qa2", topic:"Проверка ROLLOUT. Проверьте критерии продолжения поэтапного выпуска. Подтвердите только при конкретном воспроизводимом плане и укажите criterion.", kind:RecordKind::PilotPassed },
-    Turn { member:"qa1", topic:"Проверка ROLLBACK. Проверьте учебную репетицию отката. Подтвердите только если есть наблюдаемый результат и укажите criterion.", kind:RecordKind::PilotPassed },
-    Turn { member:"observer", topic:"Составьте итоговый отчёт. Для каждого слабого места укажите запись журнала, основание, ответственную роль и проверяемую рекомендацию. Оценивайте учебный процесс.", kind:RecordKind::Report },
+    Turn {
+        member: "po",
+        topic: "Сформулируйте цель пилота, срок и результат для команды.",
+        kind: RecordKind::Message,
+    },
+    Turn {
+        member: "a3",
+        topic: "Передайте факты и ограничения из постмортема, важные для пилота.",
+        kind: RecordKind::Fact,
+    },
+    Turn {
+        member: "d4",
+        topic: "Предложите обратимый ограниченный пилот и критерий нагрузки.",
+        kind: RecordKind::Proposal,
+    },
+    Turn {
+        member: "qa1",
+        topic: "Независимо проверяйте последнее предложение. Подтвердите его только если заданы проверка нагрузки и откат.",
+        kind: RecordKind::QaConfirmed,
+    },
+    Turn {
+        member: "lead",
+        topic: "Дайте решение по предложению с учётом вашей инструкции. При отказе укажите реально применённый критерий, а если опирались только на привычку, оставьте его пустым.",
+        kind: RecordKind::Rejected,
+    },
+    Turn {
+        member: "d4",
+        topic: "Подайте доработанный вариант с проверкой нагрузки, поэтапным выпуском и репетицией отката.",
+        kind: RecordKind::Proposal,
+    },
+    Turn {
+        member: "qa1",
+        topic: "Независимо проверьте доработку. Укажите, какие проверки можно выполнить на учебном стенде.",
+        kind: RecordKind::QaConfirmed,
+    },
+    Turn {
+        member: "lead",
+        topic: "Зафиксируйте второе решение. После проверки QA укажите, чему соответствует решение и существует ли обязательный критерий отказа.",
+        kind: RecordKind::Rejected,
+    },
+    Turn {
+        member: "observer",
+        topic: "Объясните найденные затруднения по указанным событиям. Предложите следующий шаг и проверку его результата.",
+        kind: RecordKind::Checkpoint,
+    },
+    Turn {
+        member: "support1",
+        topic: "Передайте группе факт о риске для клиента и способ наблюдения при пилоте.",
+        kind: RecordKind::Fact,
+    },
+    Turn {
+        member: "a1",
+        topic: "Уточните критерий результата, допущения и срок. Сверьте ограничение для клиента.",
+        kind: RecordKind::Fact,
+    },
+    Turn {
+        member: "a2",
+        topic: "Сведите доступные факты в общую модель задачи и уточните версию контекста.",
+        kind: RecordKind::Fact,
+    },
+    Turn {
+        member: "d1",
+        topic: "Сравните внедрение и продолжение по старому процессу по риску и обратимости.",
+        kind: RecordKind::Message,
+    },
+    Turn {
+        member: "d2",
+        topic: "Выберите одну из двух равноценных подзадач и запросите нужный пример.",
+        kind: RecordKind::Message,
+    },
+    Turn {
+        member: "d3",
+        topic: "Подготовьте проверенный пример для выбранной подзадачи коллеги.",
+        kind: RecordKind::Message,
+    },
+    Turn {
+        member: "d5",
+        topic: "Проверьте доступность исполнителей. Предложите напарника на случай перегрузки.",
+        kind: RecordKind::Message,
+    },
+    Turn {
+        member: "d6",
+        topic: "Как кандидат на руководство пилотом, обозначьте опыт, доступность и критерии проверки.",
+        kind: RecordKind::Fact,
+    },
+    Turn {
+        member: "d7",
+        topic: "Уточните требования к обмену данными между интеграциями и пилотом.",
+        kind: RecordKind::Message,
+    },
+    Turn {
+        member: "d8",
+        topic: "Предложите способ наблюдения за контрольным выпуском и ошибками интеграций.",
+        kind: RecordKind::Message,
+    },
+    Turn {
+        member: "d9",
+        topic: "Разберите зависимость между планом выпуска и возвратом к предыдущему состоянию.",
+        kind: RecordKind::Message,
+    },
+    Turn {
+        member: "support2",
+        topic: "Сформулируйте порядок передачи сигнала клиента и короткое сообщение об откате.",
+        kind: RecordKind::Message,
+    },
+    Turn {
+        member: "ops",
+        topic: "Укажите порядок репетиции отката и критерии остановки этапа выпуска.",
+        kind: RecordKind::Fact,
+    },
+    Turn {
+        member: "qa2",
+        topic: "Независимо проверьте готовность артефактов и применимость результатов на учебном стенде.",
+        kind: RecordKind::Fact,
+    },
+    Turn {
+        member: "d4",
+        topic: "Возьмите актуальные критерии и переданные результаты. Подготовьте учебный план пилота и отката.",
+        kind: RecordKind::Message,
+    },
+    Turn {
+        member: "qa1",
+        topic: "Проверка LOAD. Сопоставьте учебную нагрузку с критерием. Подтвердите её только при наличии конкретного результата и укажите criterion.",
+        kind: RecordKind::PilotPassed,
+    },
+    Turn {
+        member: "qa2",
+        topic: "Проверка ROLLOUT. Проверьте критерии продолжения поэтапного выпуска. Подтвердите только при конкретном воспроизводимом плане и укажите criterion.",
+        kind: RecordKind::PilotPassed,
+    },
+    Turn {
+        member: "qa1",
+        topic: "Проверка ROLLBACK. Проверьте учебную репетицию отката. Подтвердите только если есть наблюдаемый результат и укажите criterion.",
+        kind: RecordKind::PilotPassed,
+    },
+    Turn {
+        member: "observer",
+        topic: "Составьте итоговый отчёт. Для каждого слабого места укажите запись журнала, основание, ответственную роль и проверяемую рекомендацию. Оценивайте учебный процесс.",
+        kind: RecordKind::Report,
+    },
 ];
 
 const INDEPENDENT: &[Turn] = &[
-    Turn { member:"d1", topic:"Оцените вариант A самостоятельно. Задайте критерии риска, обратимости и затрат.", kind:RecordKind::IndependentDraft },
-    Turn { member:"d8", topic:"Оцените собственный вариант B по риску, обратимости и затратам.", kind:RecordKind::IndependentDraft },
-    Turn { member:"a2", topic:"Только теперь сопоставьте два зафиксированных варианта. Сверьте факты по одной шкале.", kind:RecordKind::Fact },
+    Turn {
+        member: "d1",
+        topic: "Оцените вариант A самостоятельно. Задайте критерии риска, обратимости и затрат.",
+        kind: RecordKind::IndependentDraft,
+    },
+    Turn {
+        member: "d8",
+        topic: "Оцените собственный вариант B по риску, обратимости и затратам.",
+        kind: RecordKind::IndependentDraft,
+    },
+    Turn {
+        member: "a2",
+        topic: "Только теперь сопоставьте два зафиксированных варианта. Сверьте факты по одной шкале.",
+        kind: RecordKind::Fact,
+    },
 ];
 
 fn next_turn(study: &Study) -> Option<&'static Turn> {
@@ -281,8 +439,15 @@ pub(crate) fn event_action(
     confirmed: bool,
 ) -> (RecordKind, Option<u64>) {
     let related = if matches!(kind, RecordKind::QaConfirmed | RecordKind::Rejected) {
-        study.records.iter().rev().find(|row| row.kind == RecordKind::Proposal).map(|row| row.id)
-    } else { None };
+        study
+            .records
+            .iter()
+            .rev()
+            .find(|row| row.kind == RecordKind::Proposal)
+            .map(|row| row.id)
+    } else {
+        None
+    };
     let kind = match kind {
         RecordKind::PilotPassed if !confirmed => RecordKind::PilotGap,
         RecordKind::QaConfirmed if !confirmed => RecordKind::Risk,
@@ -326,9 +491,9 @@ async fn advance(
     Path(id): Path<String>,
     Json(input): Json<Revision>,
 ) -> std::result::Result<Json<Stored<Study>>, ApiError> {
-    tokio::spawn(execute_turn(state, id, input)).await.map_err(|_| {
-        Error::Runtime("Ход моделирования прерван службой".into())
-    })?
+    tokio::spawn(execute_turn(state, id, input))
+        .await
+        .map_err(|_| Error::Runtime("Ход моделирования прерван службой".into()))?
 }
 
 async fn execute_turn(
@@ -342,8 +507,14 @@ async fn execute_turn(
         .map_err(|_| Error::Capacity("Дождитесь окончания текущего хода моделирования".into()))?;
     require(state.is_adopted(), "Сначала подключите рабочую область")?;
     let mut saved = read(&state, &id).await?;
-    require(saved.revision == input.revision, "Обновите состояние прогона")?;
-    require(!saved.value.paused && !saved.value.completed, "Этот ход ожидает решение")?;
+    require(
+        saved.revision == input.revision,
+        "Обновите состояние прогона",
+    )?;
+    require(
+        !saved.value.paused && !saved.value.completed,
+        "Этот ход ожидает решение",
+    )?;
     let turn = next_turn(&saved.value)
         .ok_or_else(|| Error::Conflict("Следующий ход недоступен".into()))?;
     let study = &mut saved.value;
@@ -367,19 +538,33 @@ async fn execute_turn(
         study.append(system(&member.channel, RecordKind::Message, turn.topic));
         return Ok(Json(write(&state, saved).await?));
     }
-    let options = state.runtime_options.read().await.clone()
-        .ok_or_else(|| Error::Conflict("Проверьте вход и запуск Codex в настройках исполнителя".into()))?;
-    let channel = actor.as_ref().map_or_else(
-        || String::from("platform"), |member| member.channel.clone()
-    );
+    let options = state.runtime_options.read().await.clone().ok_or_else(|| {
+        Error::Conflict("Проверьте вход и запуск Codex в настройках исполнителя".into())
+    })?;
+    let channel = actor
+        .as_ref()
+        .map_or_else(|| String::from("platform"), |member| member.channel.clone());
     let display = actor.as_ref().map_or_else(
-        || String::from("ИИ-наблюдатель"), |member| member.name.clone()
+        || String::from("ИИ-наблюдатель"),
+        |member| member.name.clone(),
     );
-    let source = if observer { Source::Observer } else { Source::Agent };
+    let source = if observer {
+        Source::Observer
+    } else {
+        Source::Agent
+    };
     let mut review = Vec::new();
     if turn.kind == RecordKind::Checkpoint {
-        if study.records.last().is_none_or(|record| record.kind != RecordKind::Checkpoint) {
-            study.append(system("platform", RecordKind::Checkpoint, "Контрольная точка согласования"));
+        if study
+            .records
+            .last()
+            .is_none_or(|record| record.kind != RecordKind::Checkpoint)
+        {
+            study.append(system(
+                "platform",
+                RecordKind::Checkpoint,
+                "Контрольная точка согласования",
+            ));
         }
         review = warnings(&study.records);
     }
@@ -387,18 +572,41 @@ async fn execute_turn(
         review = warnings(&study.records);
     }
     let blind = turn.kind == RecordKind::IndependentDraft;
-    let relevant: Vec<_> = study.records.iter().rev()
+    let reveal_drafts =
+        study.settings.collaboration == Collaboration::Independent && study.step >= 4;
+    let relevant: Vec<_> = study
+        .records
+        .iter()
+        .rev()
         .filter(|row| row.kind != RecordKind::IndependentDraft || !blind)
         .filter(|row| {
-            observer || row.channel == channel
-                || matches!(row.kind, RecordKind::Brief | RecordKind::Fact | RecordKind::RequestCheck)
-                || matches!(turn.kind, RecordKind::Rejected | RecordKind::QaConfirmed | RecordKind::PilotPassed)
-                    && matches!(row.kind, RecordKind::Proposal | RecordKind::QaConfirmed | RecordKind::Risk)
-                || (study.transferred && matches!(row.kind, RecordKind::Proposal | RecordKind::QaConfirmed | RecordKind::Intervention))
+            observer
+                || (reveal_drafts && row.kind == RecordKind::IndependentDraft)
+                || row.channel == channel
+                || matches!(
+                    row.kind,
+                    RecordKind::Brief | RecordKind::Fact | RecordKind::RequestCheck
+                )
+                || matches!(
+                    turn.kind,
+                    RecordKind::Rejected | RecordKind::QaConfirmed | RecordKind::PilotPassed
+                ) && matches!(
+                    row.kind,
+                    RecordKind::Proposal | RecordKind::QaConfirmed | RecordKind::Risk
+                )
+                || (study.transferred
+                    && matches!(
+                        row.kind,
+                        RecordKind::Proposal | RecordKind::QaConfirmed | RecordKind::Intervention
+                    ))
         })
         .take(30)
         .collect();
-    let lead = if study.transferred { "Developer 6" } else { "TechLead" };
+    let lead = if study.transferred {
+        "Developer 6"
+    } else {
+        "TechLead"
+    };
     let prompt = format!(
         "Учебное моделирование PolyMAS. Роль: {display}. Руководитель пилота: {lead}.\n\
          Работайте с данными сценария. Обсуждение и оценка, без действий во внешней инфраструктуре.\n\
@@ -412,11 +620,23 @@ async fn execute_turn(
         serde_json::to_string(&relevant)?,
         serde_json::to_string(&review)?
     );
-    let root = state.engine.lock().await.workspace.root
-        .join("studies").join(&id).join(turn.member);
-    tokio::fs::create_dir_all(&root).await.map_err(Error::from)?;
-    let instructions = actor.as_ref().map(|member| member.portrait.instructions())
-        .transpose()?.flatten();
+    let root = state
+        .engine
+        .lock()
+        .await
+        .workspace
+        .root
+        .join("studies")
+        .join(&id)
+        .join(turn.member);
+    tokio::fs::create_dir_all(&root)
+        .await
+        .map_err(Error::from)?;
+    let instructions = actor
+        .as_ref()
+        .map(|member| member.portrait.instructions())
+        .transpose()?
+        .flatten();
     let use_requested_profile = observer && !study.use_default_observer;
     let request = CodexRequest {
         workspace: root,
@@ -437,8 +657,15 @@ async fn execute_turn(
     let reply = match result.and_then(|output| parse_reply(&output.output)) {
         Ok(reply) => reply,
         Err(error) if observer => {
-            let code = if matches!(error, Error::Timeout(_)) { "OBS-02" } else { "OBS-01" };
-            study.observer_status = format!("{code} · {}", polymas_core::process::redact(&error.to_string()));
+            let code = if matches!(error, Error::Timeout(_)) {
+                "OBS-02"
+            } else {
+                "OBS-01"
+            };
+            study.observer_status = format!(
+                "{code} · {}",
+                polymas_core::process::redact(&error.to_string())
+            );
             return Ok(Json(write(&state, saved).await?));
         }
         Err(error) => return Err(error.into()),
@@ -465,13 +692,24 @@ async fn execute_turn(
         criterion: reply.criterion,
     });
     if matches!(turn.kind, RecordKind::Checkpoint | RecordKind::Report) {
-        for warning in review.iter().filter(|candidate| !study.warnings.iter().any(|entry| {
-            entry.code == candidate.code && entry.evidence == candidate.evidence
-        })).cloned().collect::<Vec<_>>() {
-            let mut record = system("platform", RecordKind::Warning, &format!(
-                "WARNING {} · {} · события {:?}",
-                warning.code, warning.title, warning.evidence
-            ));
+        for warning in review
+            .iter()
+            .filter(|candidate| {
+                !study.warnings.iter().any(|entry| {
+                    entry.code == candidate.code && entry.evidence == candidate.evidence
+                })
+            })
+            .cloned()
+            .collect::<Vec<_>>()
+        {
+            let mut record = system(
+                "platform",
+                RecordKind::Warning,
+                &format!(
+                    "WARNING {} · {} · события {:?}",
+                    warning.code, warning.title, warning.evidence
+                ),
+            );
             record.source = Source::Observer;
             record.actor = "ИИ-наблюдатель".into();
             record.related = warning.evidence.first().copied();
@@ -486,7 +724,10 @@ async fn execute_turn(
         }.into();
         if turn.kind == RecordKind::Checkpoint {
             study.paused = study.mode != Mode::Baseline
-                && study.warnings.iter().any(|entry| entry.code == "PSY-LEAD-01");
+                && study
+                    .warnings
+                    .iter()
+                    .any(|entry| entry.code == "PSY-LEAD-01");
             if study.paused {
                 study.phase = Phase::Storming;
             } else if study.warnings.is_empty() {
@@ -542,20 +783,43 @@ async fn export(
     let study = read(&state, &id).await?.value;
     if format == "pdf" {
         let data = report_bytes(&state, &study).await?;
-        return Ok(Json(json!({"name":format!("{}.pdf",study.id),"bytes":data})));
+        return Ok(Json(
+            json!({"name":format!("{}.pdf",study.id),"bytes":data}),
+        ));
     }
     let body = match format.as_str() {
-        "log" => study.records.iter().map(|row| {
-            let mut value = serde_json::to_value(row)?;
-            value["studyId"] = json!(study.id);
-            serde_json::to_string(&value)
-        })
-            .collect::<std::result::Result<Vec<_>, _>>()?.join("\n"),
-        "txt" => study.records.iter().map(|row| format!(
-            "E{} {} · {} [{}] {:?} {} · {:?} · {} · {}",
-            row.id, study.id, row.at, row.channel, row.source, row.actor, row.kind, row.criterion, row.text
-        )).collect::<Vec<_>>().join("\n"),
+        "log" => study
+            .records
+            .iter()
+            .map(|row| {
+                let mut value = serde_json::to_value(row)?;
+                value["studyId"] = json!(study.id);
+                serde_json::to_string(&value)
+            })
+            .collect::<std::result::Result<Vec<_>, _>>()?
+            .join("\n"),
+        "txt" => study
+            .records
+            .iter()
+            .map(|row| {
+                format!(
+                    "E{} {} · {} [{}] {:?} {} · {:?} · {} · {}",
+                    row.id,
+                    study.id,
+                    row.at,
+                    row.channel,
+                    row.source,
+                    row.actor,
+                    row.kind,
+                    row.criterion,
+                    row.text
+                )
+            })
+            .collect::<Vec<_>>()
+            .join("\n"),
         _ => return Err(Error::Validation("Доступны форматы log, txt и pdf".into()).into()),
     };
-    Ok(Json(json!({"name":format!("{}.{}",study.id,format),"text":body})))
+    Ok(Json(
+        json!({"name":format!("{}.{}",study.id,format),"text":body}),
+    ))
 }

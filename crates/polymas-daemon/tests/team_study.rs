@@ -314,6 +314,16 @@ async fn independent_drafts_are_hidden_until_the_shared_review() {
         study = ok(&app, &next, Some(json!({"revision":study["revision"]}))).await;
     }
     let requests = capture.0.lock().unwrap();
-    assert!(!requests[3].prompt.contains("\"kind\":\"independent_draft\""));
-    assert_eq!(requests[4].prompt.matches("\"kind\":\"independent_draft\"").count(), 2);
+    assert!(
+        !requests[3]
+            .prompt
+            .contains("\"kind\":\"independent_draft\"")
+    );
+    assert_eq!(
+        requests[4]
+            .prompt
+            .matches("\"kind\":\"independent_draft\"")
+            .count(),
+        2
+    );
 }

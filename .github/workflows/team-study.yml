@@ -25,10 +25,10 @@ jobs:
         env:
           POLYMAS_TEST_PDF: '1'
       - id: browser
-        if: steps.build.outcome == 'success'
+        if: always() && steps.build.outcome == 'success'
         run: npx playwright install --with-deps chromium
       - name: Browser against the daemon and CLI transport fixture
-        if: steps.browser.outcome == 'success'
+        if: always() && steps.browser.outcome == 'success'
         shell: bash
         run: |
           set -euo pipefail

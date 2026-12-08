@@ -244,7 +244,10 @@ impl StudySettings {
             &self.culture,
             &self.support,
         ] {
-            require(!text.trim().is_empty() && text.len() <= 4000, "Проверьте параметры задачи и культуры")?;
+            require(
+                !text.trim().is_empty() && text.len() <= 4000,
+                "Проверьте параметры задачи и культуры",
+            )?;
         }
         Ok(())
     }
@@ -403,7 +406,10 @@ impl Study {
                     name: name.into(),
                     role: role.into(),
                     channel: channel.into(),
-                    portrait: portraits.get(name).cloned().unwrap_or_else(|| training_portrait(key)),
+                    portrait: portraits
+                        .get(name)
+                        .cloned()
+                        .unwrap_or_else(|| training_portrait(key)),
                     team_roles: roles_for(key).iter().map(|name| (*name).into()).collect(),
                     grade: if key == "lead" { "Lead" } else { "Middle" }.into(),
                     source: Source::Agent,
@@ -447,13 +453,17 @@ impl Study {
     }
 
     pub fn start_flash(&mut self) {
-        if self.settings.collaboration != Collaboration::Flash || self.channels.contains_key("flash") {
+        if self.settings.collaboration != Collaboration::Flash
+            || self.channels.contains_key("flash")
+        {
             return;
         }
-        self.channels.insert("flash".into(), "Временная группа".into());
+        self.channels
+            .insert("flash".into(), "Временная группа".into());
         for actor in &mut self.members {
             if matches!(actor.id.as_str(), "a3" | "d4" | "qa1") {
-                self.flash_origins.insert(actor.id.clone(), actor.channel.clone());
+                self.flash_origins
+                    .insert(actor.id.clone(), actor.channel.clone());
                 actor.channel = "flash".into();
             }
         }
@@ -464,9 +474,14 @@ impl Study {
         if self.flash_origins.is_empty() {
             return;
         }
-        self.channels.insert("flash".into(), "Временная группа · завершена".into());
+        self.channels
+            .insert("flash".into(), "Временная группа · завершена".into());
         for actor in &mut self.members {
-            if let Some(channel) = self.flash_origins.get(&actor.id).filter(|_| actor.channel == "flash") {
+            if let Some(channel) = self
+                .flash_origins
+                .get(&actor.id)
+                .filter(|_| actor.channel == "flash")
+            {
                 actor.channel.clone_from(channel);
             }
         }
@@ -474,14 +489,27 @@ impl Study {
     }
 
     pub fn metrics(&self) -> StudyMetrics {
-        let decisions: Vec<_> = self.records.iter()
+        let decisions: Vec<_> = self
+            .records
+            .iter()
             .filter(|row| matches!(row.kind, RecordKind::Rejected | RecordKind::Approved))
             .collect();
         StudyMetrics {
-            reasoned_decisions: decisions.iter().filter(|row| !row.criterion.trim().is_empty()).count(),
+            reasoned_decisions: decisions
+                .iter()
+                .filter(|row| !row.criterion.trim().is_empty())
+                .count(),
             decisions: decisions.len(),
-            pilot_checks: self.records.iter().filter(|row| row.kind == RecordKind::PilotPassed).count(),
-            resolved_risks: self.records.iter().filter(|row| row.kind == RecordKind::RiskHandled).count(),
+            pilot_checks: self
+                .records
+                .iter()
+                .filter(|row| row.kind == RecordKind::PilotPassed)
+                .count(),
+            resolved_risks: self
+                .records
+                .iter()
+                .filter(|row| row.kind == RecordKind::RiskHandled)
+                .count(),
         }
     }
 
@@ -542,12 +570,21 @@ fn roles_for(seat: &str) -> &'static [&'static str] {
 
 fn training_portrait(seat: &str) -> AgentPortrait {
     let details = match seat {
-        "lead" => "Предпочитает привычное согласование и проверенный порядок работы. В условиях срока склонен коротко отвергать незнакомые варианты. При наличии явного обязательного критерия приводит его.",
-        "d4" => "Нужны автономия, конкретная цель и обратная связь. Под давлением предлагает уменьшить масштаб риска и разбить эксперимент на обратимые этапы.",
-        "d6" => "Опыт ограниченных выпусков. Готов принять роль руководителя пилота и рассмотреть небольшую проверяемую инициативу при согласованных критериях и обратимом откате.",
-        "qa1" => "Отделяет мнение от воспроизводимой проверки. Если есть блокирующий риск, явно формулирует критерий.",
+        "lead" => {
+            "Предпочитает привычное согласование и проверенный порядок работы. В условиях срока склонен коротко отвергать незнакомые варианты. При наличии явного обязательного критерия приводит его."
+        }
+        "d4" => {
+            "Нужны автономия, конкретная цель и обратная связь. Под давлением предлагает уменьшить масштаб риска и разбить эксперимент на обратимые этапы."
+        }
+        "d6" => {
+            "Опыт ограниченных выпусков. Готов принять роль руководителя пилота и рассмотреть небольшую проверяемую инициативу при согласованных критериях и обратимом откате."
+        }
+        "qa1" => {
+            "Отделяет мнение от воспроизводимой проверки. Если есть блокирующий риск, явно формулирует критерий."
+        }
         _ => return AgentPortrait::default(),
     };
-    AgentPortrait::default().next(BTreeMap::from([("notes".into(), details.into())]))
+    AgentPortrait::default()
+        .next(BTreeMap::from([("notes".into(), details.into())]))
         .expect("bundled training portrait is valid")
 }

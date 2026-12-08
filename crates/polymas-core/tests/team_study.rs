@@ -54,7 +54,12 @@ fn risk_checked_before_gate_has_no_unanswered_signal() {
 #[test]
 fn temporary_team_returns_members_to_permanent_channels() {
     use polymas_core::team_study::{CaseStudy, Collaboration, Mode, Study};
-    let mut study = Study::new(CaseStudy::default(), Mode::Intervention, &Default::default()).unwrap();
+    let mut study = Study::new(
+        CaseStudy::default(),
+        Mode::Intervention,
+        &Default::default(),
+    )
+    .unwrap();
     study.settings.collaboration = Collaboration::Flash;
     assert_eq!(study.member("qa1").unwrap().channel, "operations");
     study.start_flash();

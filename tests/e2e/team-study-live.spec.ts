@@ -10,6 +10,8 @@ test('managed case uses the daemon, live team chats and all three exports', asyn
   await page.getByRole('button', { name: 'Сценарии команды', exact: true }).click();
   await page.getByRole('button', { name: 'Создать прогон', exact: true }).click();
   await expect(page.getByText('19 участников', { exact: false })).toBeVisible();
+  await page.getByLabel('Пояснения к демо').check();
+  await expect(page.getByRole('region', { name: 'Пояснение к демо' })).toContainText('Постановка целей');
   const start = page.getByRole('button', { name: 'Запустить моделирование' });
   await expect(start).toBeEnabled({ timeout: 20_000 });
   await start.click();
@@ -37,7 +39,8 @@ test('managed case uses the daemon, live team chats and all three exports', asyn
       page.getByRole('button', { name: label, exact: true }).click(),
     ]);
     expect(download.suggestedFilename()).toMatch(new RegExp('[.]' + suffix + '$'));
-    const file = await download.path();
+    const file = test.info().outputPath('team-run.' + suffix);
+    await download.saveAs(file);
     const bytes = await readFile(file);
     if (suffix === 'pdf') {
       expect(bytes.subarray(0, 5).toString()).toBe('%PDF-');
