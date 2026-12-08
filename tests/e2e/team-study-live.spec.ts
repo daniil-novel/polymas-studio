@@ -136,7 +136,8 @@ test('portrait editor keeps free-form data per agent instance after reload', asy
   });
 
   await page.goto('/#connect=' + encodeURIComponent(token ?? ''));
-  await page.getByRole('button', { name: 'Агенты', exact: true }).click();
+  await page.getByRole('navigation', { name: 'Основная навигация' })
+    .getByRole('button', { name: /^Агенты(?:\s|$)/ }).click();
   await page.getByRole('button', { name: /^Экземпляры / }).click();
   await page.getByRole('button', { name: 'Портрет Портрет QA 1', exact: true }).click();
   const dialog = page.getByRole('dialog', { name: 'Портрет агента' });
@@ -151,7 +152,8 @@ test('portrait editor keeps free-form data per agent instance after reload', asy
   await page.getByRole('button', { name: 'Портрет Портрет QA 2', exact: true }).click();
   await expect(dialog.getByLabel('Дополнительное описание', { exact: true })).toHaveValue('');
   await page.reload();
-  await page.getByRole('button', { name: 'Агенты', exact: true }).click();
+  await page.getByRole('navigation', { name: 'Основная навигация' })
+    .getByRole('button', { name: /^Агенты(?:\s|$)/ }).click();
   await page.getByRole('button', { name: /^Экземпляры / }).click();
   await page.getByRole('button', { name: 'Портрет Портрет QA 1', exact: true }).click();
   await expect(dialog.getByLabel('Дополнительное описание', { exact: true })).toHaveValue(note);
