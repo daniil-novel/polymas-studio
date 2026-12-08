@@ -38,8 +38,9 @@ interface Study {
   completed: boolean;
   report: string | null;
   observerStatus: string;
+  waitingFor?: string | null;
 }
-interface Overview { case: CaseStudy; runs: Summary[] }
+interface Overview { case: CaseStudy; runs: Summary[]; participantEnabled: boolean }
 const modes: Record<Mode, string> = {
   baseline: 'A · Штатное согласование',
   intervention: 'B · Управляемый прогон',
@@ -58,6 +59,11 @@ export function TeamStudyWorkspace({ client, ready }: { client: ApiClient; ready
   const [busy, setBusy] = useState(false);
   const [automatic, setAutomatic] = useState(false);
   const [reason, setReason] = useState('');
+  const [participantEnabled, setParticipantEnabled] = useState(false);
+  const [memberId, setMemberId] = useState('d4');
+  const [subject, setSubject] = useState('');
+  const [grade, setGrade] = useState('Middle');
+  const [participantUrl, setParticipantUrl] = useState('');
   const [eventId, setEventId] = useState<number | null>(null);
   const stop = useRef(false);
   const study = current?.value;
@@ -68,6 +74,7 @@ export function TeamStudyWorkspace({ client, ready }: { client: ApiClient; ready
       if (controller.signal.aborted) return;
       setDraft(value.case);
       setRuns(value.runs);
+      setParticipantEnabled(value.participantEnabled);
     }).catch((failure: unknown) => {
       if (!controller.signal.aborted) {
         setError(failure instanceof Error ? failure.message : 'Список прогонов недоступен');
@@ -75,6 +82,23 @@ export function TeamStudyWorkspace({ client, ready }: { client: ApiClient; ready
     });
     return () => { controller.abort(); stop.current = true; };
   }, [client]);
+
+  const hybridId = study?.mode === 'hybrid' ? study.id : undefined;
+  useEffect(() => {
+    if (!hybridId || busy) return;
+    const controller = new AbortController();
+    const timer = window.setInterval(() => {
+      client.request<Stored<Study>>(path + '/' + hybridId, undefined, controller.signal)
+        .then((result) => {
+          if (!controller.signal.aborted) {
+            setCurrent((previous) => previous?.value.id === hybridId && previous.revision < result.revision
+              ? result : previous);
+          }
+        })
+        .catch(() => { /* Keep the last consistent snapshot until the next poll. */ });
+    }, 1400);
+    return () => { controller.abort(); window.clearInterval(timer); };
+  }, [busy, client, hybridId]);
 
   async function action(run: () => Promise<void>) {
     if (busy) return;
@@ -97,6 +121,7 @@ export function TeamStudyWorkspace({ client, ready }: { client: ApiClient; ready
     await action(async () => {
       setCurrent(await client.request<Stored<Study>>(path + '/' + encodeURIComponent(id)));
       setCompare(null);
+      setParticipantUrl('');
       setEventId(null);
     });
   }
@@ -111,13 +136,14 @@ export function TeamStudyWorkspace({ client, ready }: { client: ApiClient; ready
       });
       setCurrent(next);
       setCompare(copy ?? null);
+      setParticipantUrl('');
       setEventId(null);
       await refreshList();
     });
   }
 
   async function advance(runAll: boolean) {
-    if (!current || !ready || current.value.paused || current.value.completed) return;
+    if (!current || !ready || current.value.paused || current.value.completed || current.value.waitingFor) return;
     stop.current = false;
     await action(async () => {
       let next = current;
@@ -135,6 +161,19 @@ export function TeamStudyWorkspace({ client, ready }: { client: ApiClient; ready
       } finally {
         setAutomatic(false);
       }
+    });
+  }
+
+  async function bindParticipant(remove = false) {
+    if (!current || !study) return;
+    await action(async () => {
+      const result = await client.request<Stored<Study> & { url: string }>(
+        path + '/' + study.id + '/participants',
+        { revision: current.revision, memberId, subject: remove ? null : subject.trim(), grade },
+      );
+      setCurrent(result);
+      setSubject('');
+      setParticipantUrl(result.url);
     });
   }
 
@@ -205,9 +244,9 @@ export function TeamStudyWorkspace({ client, ready }: { client: ApiClient; ready
             <p>{modes[study.mode]} · {study.members.length} участников · {study.completed ? 'Завершён' : 'Ход ' + study.step}</p>
           </div>
           <div className="study-actions">
-            <button className="primary" disabled={!ready || busy || study.paused || study.completed}
+            <button className="primary" disabled={!ready || busy || study.paused || study.completed || !!study.waitingFor}
               onClick={() => void advance(true)}>Запустить моделирование</button>
-            <button disabled={!ready || busy || study.paused || study.completed}
+            <button disabled={!ready || busy || study.paused || study.completed || !!study.waitingFor}
               onClick={() => void advance(false)}>Следующий ход</button>
             {automatic && <button onClick={() => { stop.current = true; }}>Остановить после хода</button>}
             <button disabled={busy} onClick={() => void create(study)}>Создать парный прогон</button>
@@ -223,6 +262,30 @@ export function TeamStudyWorkspace({ client, ready }: { client: ApiClient; ready
             <td>{run.transferred ? 'Применён' : 'Обычный состав'}</td>
           </tr>)}</tbody>
         </table>}
+        {study.mode === 'hybrid' && <details className="study-participants">
+          <summary>Рабочие аккаунты участников</summary>
+          {participantEnabled ? <form onSubmit={(event) => {
+            event.preventDefault();
+            void bindParticipant();
+          }}>
+            <label>Место в команде<select value={memberId} onChange={(event) => setMemberId(event.target.value)}>
+              {study.members.map((member) => <option key={member.id} value={member.id}>
+                {member.name} · {member.grade}{member.source === 'human' ? ' · Человек' : ''}
+              </option>)}
+            </select></label>
+            <label>Идентификатор OIDC (sub)<input value={subject} onChange={(event) => setSubject(event.target.value)}
+              autoComplete="off" maxLength={255} required /></label>
+            <label>Грейд<input value={grade} onChange={(event) => setGrade(event.target.value)} maxLength={80} required /></label>
+            <div className="study-actions">
+              <button type="submit" disabled={busy || study.completed || !subject.trim()}>Назначить сотрудника</button>
+              <button type="button" disabled={busy || study.completed || study.members
+                .find((member) => member.id === memberId)?.source !== 'human'}
+                onClick={() => void bindParticipant(true)}>Отозвать доступ</button>
+            </div>
+            {participantUrl && <a href={participantUrl} target="_blank" rel="noreferrer">Ссылка для участника</a>}
+          </form> : <p>Настройте корпоративный OIDC-шлюз, чтобы приглашать людей.</p>}
+        </details>}
+        {study.waitingFor && <p role="status">Ожидается ответ {study.members.find((member) => member.id === study.waitingFor)?.name}</p>}
         <div className="study-monitor">
           <div className="study-channels">
             {Object.entries(study.channels).map(([channel, title]) => (

@@ -34,3 +34,6 @@
 @media (max-width: 650px) {
   .study-channels { grid-template-columns: minmax(0, 1fr); }
 }
+
+.study-participants { margin-block: 12px; }
+.study-participants form { display: grid; gap: 8px; max-width: 720px; margin-block: 8px; }

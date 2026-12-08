@@ -166,3 +166,92 @@ async fn scenario_replay_preserves_warning_evidence_chat_authors_and_report() {
         assert!(bytes.starts_with(b"%PDF-"));
     }
 }
+
+const RELAY: &str = "participantIntegrationTestRelayKeyAllowingOnlyVerifiedRequests000";
+const ORIGIN: &str = "https://study.invalid";
+
+async fn participant(
+    app: &Router,
+    path: &str,
+    credential: &str,
+    subject: &str,
+    origin: &str,
+    input: Option<Value>,
+) -> (StatusCode, Value) {
+    let request = Request::builder()
+        .method(if input.is_some() { "POST" } else { "GET" })
+        .uri(path)
+        .header("x-polymas-relay", credential)
+        .header("x-polymas-subject", subject)
+        .header("origin", origin)
+        .header("content-type", "application/json")
+        .body(input.map_or_else(Body::empty, |value| Body::from(value.to_string())))
+        .unwrap();
+    let result = app.clone().oneshot(request).await.unwrap();
+    let status = result.status();
+    let bytes = result.into_body().collect().await.unwrap().to_bytes();
+    (status, serde_json::from_slice(&bytes).unwrap())
+}
+
+#[tokio::test]
+async fn hybrid_waits_for_the_scoped_author_and_persists_the_response() {
+    let root = tempfile::tempdir().unwrap();
+    let app = router(
+        AppState::new(Engine::open(root.path()).unwrap(), OWNER.into(), vec![])
+            .unwrap()
+            .with_participant_relay(
+                polymas_daemon::study_participants::Relay::new(ORIGIN.into(), RELAY.into())
+                    .unwrap(),
+            ),
+    );
+    let collection = "/api/team-studies";
+    let template = ok(&app, collection, None).await;
+    let study = ok(
+        &app,
+        collection,
+        Some(json!({"case":template["case"],"mode":"hybrid"})),
+    )
+    .await;
+    let id = study["value"]["id"].as_str().unwrap();
+    let owner = format!("{collection}/{id}");
+    let guest = format!("/api/study-participant/{id}");
+    let bound = ok(
+        &app,
+        &format!("{owner}/participants"),
+        Some(json!({"revision":study["revision"],"memberId":"po","subject":"fixture-sub","grade":"Lead"})),
+    )
+    .await;
+    let pending = ok(
+        &app,
+        &format!("{owner}/next"),
+        Some(json!({"revision":bound["revision"]})),
+    )
+    .await;
+    assert_eq!(pending["value"]["waitingFor"], "po");
+    assert_eq!(pending["value"]["step"], 0);
+    for (key, subject) in [("", "fixture-sub"), (RELAY, "other-account")] {
+        assert_eq!(
+            participant(&app, &guest, key, subject, ORIGIN, None).await.0,
+            StatusCode::FORBIDDEN,
+        );
+    }
+    let (status, own) = participant(&app, &guest, RELAY, "fixture-sub", ORIGIN, None).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(own["member"]["role"], "PO");
+    assert!(
+        own["records"].as_array().unwrap().iter().all(|row| row["channel"] == "product")
+    );
+    let reply = json!({"revision":own["revision"],"text":"Цель и критерии согласованы","respond":true});
+    for origin in ["", "https://unrelated.invalid"] {
+        assert_eq!(
+            participant(&app, &guest, RELAY, "fixture-sub", origin, Some(reply.clone())).await.0,
+            StatusCode::FORBIDDEN,
+        );
+    }
+    let (status, _) = participant(&app, &guest, RELAY, "fixture-sub", ORIGIN, Some(reply)).await;
+    assert_eq!(status, StatusCode::OK);
+    let next = ok(&app, &owner, None).await;
+    assert_eq!(next["value"]["step"], 1);
+    assert_eq!(next["value"]["records"][2]["source"], "human");
+    assert_eq!(next["value"]["waitingFor"], Value::Null);
+}

@@ -205,6 +205,8 @@ pub struct Study {
     pub completed: bool,
     pub report: Option<String>,
     pub observer_status: String,
+    #[serde(default)]
+    pub waiting_for: Option<String>,
 }
 
 impl Study {
@@ -274,6 +276,7 @@ impl Study {
             completed: false,
             report: None,
             observer_status: "Ожидает событий".into(),
+            waiting_for: None,
         })
     }
 

@@ -39,6 +39,14 @@ fn risk_checked_before_gate_has_no_unanswered_signal() {
     let risk = entry(1, "QA Auto 1", Risk, None, "");
     let handled = entry(2, "TechLead", RiskHandled, Some(1), "LOAD");
     let gate = entry(3, "Observer", Checkpoint, None, "");
-    assert!(warnings(&[risk.clone(), gate.clone()]).iter().any(|w| w.code == "PSY-VOICE-01"));
-    assert!(!warnings(&[risk, handled, gate]).iter().any(|w| w.code == "PSY-VOICE-01"));
+    assert!(
+        warnings(&[risk.clone(), gate.clone()])
+            .iter()
+            .any(|w| w.code == "PSY-VOICE-01")
+    );
+    assert!(
+        !warnings(&[risk, handled, gate])
+            .iter()
+            .any(|w| w.code == "PSY-VOICE-01")
+    );
 }

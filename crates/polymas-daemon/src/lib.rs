@@ -16,6 +16,7 @@ pub mod recording_api;
 pub mod run_api;
 pub mod runtime;
 mod study_pdf;
+pub mod study_participants;
 pub mod team_study;
 use axum::{
     Json, Router,
@@ -41,6 +42,7 @@ use tokio::sync::Mutex;
 pub struct AppState {
     pub engine: Arc<Mutex<Engine>>,
     study_turn: Arc<Mutex<()>>,
+    participant_relay: Option<Arc<study_participants::Relay>>,
     pub active: Arc<Mutex<std::collections::BTreeMap<String, tokio::sync::watch::Sender<bool>>>>,
     pub runtime_options: Arc<tokio::sync::RwLock<Option<runtime::RuntimeOptions>>>,
     pub runtime_status: Arc<tokio::sync::RwLock<run_api::RuntimeStatus>>,
@@ -61,6 +63,7 @@ impl AppState {
         Ok(Self {
             engine: Arc::new(Mutex::new(engine)),
             study_turn: Arc::new(Mutex::new(())),
+            participant_relay: None,
             active: Arc::new(Mutex::new(Default::default())),
             runtime_options: Arc::new(tokio::sync::RwLock::new(None)),
             runtime_status: Arc::new(tokio::sync::RwLock::new(Default::default())),
@@ -71,6 +74,10 @@ impl AppState {
             token: Arc::new(Secret::new(token)?),
             allowed_origins: Arc::new(allowed_origins.into_iter().collect()),
         })
+    }
+    pub fn with_participant_relay(mut self, relay: study_participants::Relay) -> Self {
+        self.participant_relay = Some(Arc::new(relay));
+        self
     }
     pub fn require_adoption(&self) {
         self.adoption.store(0, std::sync::atomic::Ordering::SeqCst);
@@ -137,6 +144,7 @@ pub fn router(state: AppState) -> Router {
         .merge(knowledge_api::routes())
         .merge(export_api::routes())
         .merge(team_study::routes())
+        .merge(study_participants::owner_routes())
         .route("/api/state", get(snapshot))
         .route("/api/configure", post(configure))
         .route("/api/events", get(events))
@@ -144,6 +152,7 @@ pub fn router(state: AppState) -> Router {
         .layer(DefaultBodyLimit::max(1024 * 1024))
         .route_layer(middleware::from_fn_with_state(state.clone(), authorize))
         .merge(gateway::routes(state.clone()))
+        .merge(study_participants::participant_routes(state.clone()))
         .with_state(state)
 }
 async fn authorize(State(state): State<AppState>, request: Request, next: Next) -> Response {

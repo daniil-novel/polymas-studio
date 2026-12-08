@@ -16,7 +16,7 @@ use serde_json::{Value, json};
 use std::collections::BTreeMap;
 use tokio::sync::{mpsc, watch};
 
-const RUNS: &str = "team_studies";
+pub(crate) const RUNS: &str = "team_studies";
 const REPORTS: &str = "team_study_reports";
 
 pub fn routes() -> Router<AppState> {
@@ -37,7 +37,8 @@ async fn list(State(state): State<AppState>) -> std::result::Result<Json<Value>,
         .map(|run| json!({"id":run.value.id,"name":run.value.case.title,"mode":run.value.mode,
             "completed":run.value.completed,"step":run.value.step,"createdAt":run.value.created_at}))
         .collect();
-    Ok(Json(json!({"case":CaseStudy::default(),"runs":runs})))
+    Ok(Json(json!({"case":CaseStudy::default(),"runs":runs,
+        "participantEnabled":state.participant_relay.is_some()})))
 }
 
 #[derive(Deserialize)]
@@ -80,7 +81,7 @@ async fn create(
     Ok(Json(Stored { revision, value: study }))
 }
 
-async fn read(state: &AppState, id: &str) -> Result<Stored<Study>> {
+pub(crate) async fn read(state: &AppState, id: &str) -> Result<Stored<Study>> {
     state.engine.lock().await.workspace.db.get(RUNS, id)?
         .ok_or_else(|| Error::NotFound("Прогон не найден".into()))
 }
@@ -145,10 +146,10 @@ fn system(channel: &str, kind: RecordKind, text: &str) -> Record {
     }
 }
 
-struct Turn {
+pub(crate) struct Turn {
     member: &'static str,
-    topic: &'static str,
-    kind: RecordKind,
+    pub(crate) topic: &'static str,
+    pub(crate) kind: RecordKind,
 }
 const TURNS: &[Turn] = &[
     Turn { member:"po", topic:"Сформулируйте цель пилота, срок и результат для команды.", kind:RecordKind::Message },
@@ -164,6 +165,37 @@ const TURNS: &[Turn] = &[
     Turn { member:"qa1", topic:"Отдельно оцените проверку нагрузки, поэтапное развёртывание и репетицию отката. Перечислите, что подтверждено приложенными материалами.", kind:RecordKind::Message },
     Turn { member:"observer", topic:"Составьте итоговый отчёт. Для каждого слабого места укажите запись журнала, основание, ответственную роль и проверяемую рекомендацию. Оценивайте учебный процесс.", kind:RecordKind::Report },
 ];
+
+pub(crate) fn turn_for(study: &Study, member: &str) -> Option<&'static Turn> {
+    if study.waiting_for.as_deref() == Some(member) {
+        TURNS.get(study.step).filter(|turn| turn.member == member)
+    } else {
+        None
+    }
+}
+
+pub(crate) fn event_action(
+    study: &Study,
+    kind: RecordKind,
+    confirmed: bool,
+) -> (RecordKind, Option<u64>) {
+    let related = if matches!(kind, RecordKind::QaConfirmed | RecordKind::Rejected) {
+        study.records.iter().rev().find(|row| row.kind == RecordKind::Proposal).map(|row| row.id)
+    } else { None };
+    let kind = match kind {
+        RecordKind::QaConfirmed if !confirmed => RecordKind::Risk,
+        RecordKind::Rejected if confirmed => RecordKind::Approved,
+        other => other,
+    };
+    (kind, related)
+}
+
+pub(crate) fn validate_message(message: &str, criterion: &str) -> Result<()> {
+    require(
+        !message.trim().is_empty() && message.len() <= 10_000 && criterion.len() <= 1000,
+        "Ответ выходит за пределы сообщения",
+    )
+}
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -182,8 +214,7 @@ fn parse_reply(raw: &str) -> Result<Reply> {
         .unwrap_or(trimmed)
         .trim();
     let value: Reply = serde_json::from_str(object)?;
-    require(!value.message.trim().is_empty() && value.message.len() <= 10_000
-        && value.criterion.len() <= 1000, "Ответ выходит за пределы сообщения")?;
+    validate_message(&value.message, &value.criterion)?;
     Ok(value)
 }
 
@@ -200,11 +231,19 @@ async fn advance(
     require(!saved.value.paused && !saved.value.completed, "Этот ход ожидает решение")?;
     let turn = TURNS.get(saved.value.step)
         .ok_or_else(|| Error::Conflict("Следующий ход недоступен".into()))?;
-    let options = state.runtime_options.read().await.clone()
-        .ok_or_else(|| Error::Conflict("Проверьте вход и запуск Codex в настройках исполнителя".into()))?;
     let study = &mut saved.value;
     let observer = turn.member == "observer";
     let actor = if observer { None } else { Some(study.member(turn.member)?.clone()) };
+    if let Some(member) = actor.as_ref().filter(|member| member.source == Source::Human) {
+        if study.waiting_for.as_ref() == Some(&member.id) {
+            return Ok(Json(saved));
+        }
+        study.waiting_for = Some(member.id.clone());
+        study.append(system(&member.channel, RecordKind::Message, turn.topic));
+        return Ok(Json(write(&state, saved).await?));
+    }
+    let options = state.runtime_options.read().await.clone()
+        .ok_or_else(|| Error::Conflict("Проверьте вход и запуск Codex в настройках исполнителя".into()))?;
     let channel = actor.as_ref().map_or_else(
         || String::from("platform"), |member| member.channel.clone()
     );
@@ -262,14 +301,7 @@ async fn advance(
         }
         Err(error) => return Err(error.into()),
     };
-    let related = if matches!(turn.kind, RecordKind::QaConfirmed | RecordKind::Rejected) {
-        study.records.iter().rev().find(|row| row.kind == RecordKind::Proposal).map(|row| row.id)
-    } else { None };
-    let kind = match turn.kind {
-        RecordKind::QaConfirmed if !reply.confirmed => RecordKind::Risk,
-        RecordKind::Rejected if reply.confirmed => RecordKind::Approved,
-        other => other,
-    };
+    let (kind, related) = event_action(study, turn.kind, reply.confirmed);
     study.append(Record {
         id: 0,
         at: String::new(),

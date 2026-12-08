@@ -90,6 +90,16 @@ async fn serve() -> Result<()> {
         origins.push("http://127.0.0.1:1420".into());
     }
     let state = AppState::new(Engine::open(&root)?, token, origins)?;
+    let state = match (
+        std::env::var("POLYMAS_PARTICIPANT_ORIGIN").ok(),
+        std::env::var("POLYMAS_PARTICIPANT_RELAY_KEY").ok(),
+    ) {
+        (None, None) => state,
+        (Some(origin), Some(credential)) => state.with_participant_relay(
+            polymas_daemon::study_participants::Relay::new(origin, credential)?,
+        ),
+        _ => return Err(Error::Validation("Укажите оба параметра OIDC-шлюза участников".into())),
+    };
     if let Some(seconds) = adoption_timeout {
         state.require_adoption();
         let pending = state.clone();

@@ -1,0 +1,38 @@
+<!doctype html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>PolyMAS Studio · Участник</title>
+<style>
+:root { color-scheme: dark; font-family: system-ui, sans-serif; background: #101724; color: #edf4ff; }
+body { margin: 0 auto; max-width: 760px; padding: 28px 20px; }
+header, section, form { padding: 16px 20px; margin-bottom: 14px; background: #182437; border-radius: 12px; }
+h1, h2 { margin: 6px 0 8px; }
+p, li { line-height: 1.5; white-space: pre-wrap; overflow-wrap: anywhere; }
+li { margin-block: 8px; }
+a { color: #acccff; }
+label { display: block; margin-block: 10px; }
+textarea, input:not([type=checkbox]) { display: block; width: 100%; box-sizing: border-box; padding: 8px; }
+button { padding: 8px 14px; cursor: pointer; margin-right: 6px; }
+#status { color: #ffda84; min-height: 1.5em; }
+</style>
+<script defer src="/participate.js"></script>
+</head>
+<body>
+<header><h1>PolyMAS Studio</h1><p id="member"></p><p id="case"></p></header>
+<p id="status" role="status">Подключение к команде…</p>
+<section><h2>Чат подкоманды</h2><ol id="messages"></ol><a id="export" hidden>Скачать чат .log</a></section>
+<form hidden>
+<h2>Сообщение или результат</h2>
+<p id="task"></p>
+<label>Текст<textarea name="text" rows="4" maxlength="4000" required></textarea></label>
+<div id="review" hidden>
+<label><input name="confirm" type="checkbox"> Подтвердить вариант</label>
+<label>Критерий решения<input name="criterion" maxlength="400"></label>
+</div>
+<button name="action" value="message">В чат</button>
+<button id="submit-task" name="action" value="respond" hidden>Передать результат</button>
+</form>
+</body>
+</html>

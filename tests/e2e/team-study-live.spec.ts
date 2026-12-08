@@ -50,3 +50,49 @@ test('managed case uses the daemon, live team chats and all three exports', asyn
   await page.getByRole('button', { name: 'Создать парный прогон' }).click();
   await expect(page.getByRole('caption', { name: 'Сравнение прогонов' })).toBeVisible();
 });
+
+test('a participant supplies a result through the scoped browser page', async ({ context, page, request }) => {
+  const token = process.env.POLYMAS_STUDY_E2E_TOKEN;
+  const relayKey = process.env.POLYMAS_PARTICIPANT_RELAY_KEY;
+  test.skip(!token || !relayKey, 'Requires the isolated browser workflow relay fixture');
+  await page.goto('/#connect=' + encodeURIComponent(token ?? ''));
+  await page.getByRole('button', { name: 'Сценарии команды', exact: true }).click();
+  await page.getByLabel('Формат', { exact: true }).selectOption('hybrid');
+  await page.getByRole('button', { name: 'Создать прогон', exact: true }).click();
+  await page.getByText('Рабочие аккаунты участников').click();
+  await page.getByLabel('Место в команде').selectOption('po');
+  await page.getByLabel('Идентификатор OIDC (sub)').fill('study-browser-employee');
+  await page.getByLabel('Грейд').fill('Lead');
+  await page.getByRole('button', { name: 'Назначить сотрудника' }).click();
+  const url = await page.getByRole('link', { name: 'Ссылка для участника' }).getAttribute('href');
+  expect(url).toBeTruthy();
+
+  const start = page.getByRole('button', { name: 'Следующий ход' });
+  await expect(start).toBeEnabled({ timeout: 20_000 });
+  await start.click();
+  await expect(page.getByText('Ожидается ответ PO')).toBeVisible();
+
+  await context.route('https://study.invalid/**', async (route) => {
+    const incoming = route.request();
+    const target = new URL(incoming.url());
+    const response = await request.fetch('http://127.0.0.1:8787' + target.pathname, {
+      method: incoming.method(),
+      headers: {
+        'x-polymas-relay': relayKey ?? '',
+        'x-polymas-subject': 'study-browser-employee',
+        origin: 'https://study.invalid',
+        ...(incoming.method() === 'POST' ? { 'content-type': 'application/json' } : {}),
+      },
+      data: incoming.postData() ?? undefined,
+    });
+    await route.fulfill({ response });
+  });
+  const employee = await context.newPage();
+  await employee.goto(url ?? '');
+  await expect(employee.getByText('PO · PO · Lead · Разработка · Продукт', { exact: true })).toBeVisible();
+  await employee.getByLabel('Текст').fill('Цель пилота и критерии согласованы сотрудником.');
+  await employee.getByRole('button', { name: 'Передать результат' }).click();
+  await expect(page.getByText('Цель пилота и критерии согласованы сотрудником.')).toBeVisible();
+  await expect(page.getByText('Ожидается ответ PO')).toHaveCount(0);
+  await employee.screenshot({ path: test.info().outputPath('team-participant.png'), fullPage: true });
+});

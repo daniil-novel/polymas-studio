@@ -16,9 +16,13 @@ pub async fn render(study: &Study) -> Result<Vec<u8>> {
         .stderr(Stdio::piped())
         .kill_on_drop(true);
     let mut child = command.spawn().map_err(|error| {
-        Error::Runtime(format!("Требуется Python с ReportLab и шрифтом для PDF: {error}"))
+        Error::Runtime(format!(
+            "Требуется Python с ReportLab и шрифтом для PDF: {error}"
+        ))
     })?;
-    let mut stdin = child.stdin.take()
+    let mut stdin = child
+        .stdin
+        .take()
         .ok_or_else(|| Error::Runtime("Нет канала генератора PDF".into()))?;
     let input = serde_json::to_vec(study)?;
     let output = tokio::time::timeout(std::time::Duration::from_secs(20), async {
@@ -32,7 +36,8 @@ pub async fn render(study: &Study) -> Result<Vec<u8>> {
     .await
     .map_err(|_| Error::Timeout("Истёк срок генерации PDF".into()))??;
     require(
-        output.status.success() && output.stdout.starts_with(b"%PDF")
+        output.status.success()
+            && output.stdout.starts_with(b"%PDF")
             && output.stdout.len() <= 2 * 1024 * 1024,
         "Генератор PDF не вернул документ. Проверьте ReportLab и шрифт",
     )?;
