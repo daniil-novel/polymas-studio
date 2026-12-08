@@ -45,3 +45,9 @@
 .study-workspace .study-toggle { display: flex; align-items: center; gap: 7px; }
 .study-theory-callout { border-left: 3px solid var(--violet); padding: 10px 12px; background: var(--raised); }
 .study-theory-callout p { margin-block: 4px; }
+
+.study-roster { overflow-x: auto; }
+.study-roster table { width: 100%; margin-top: 8px; }
+.study-roster th, .study-roster td { text-align: left; padding: 5px 8px; }
+.study-member-fields { display: grid; gap: 8px; }
+.study-member-fields label { display: inline-flex; gap: 6px; margin-right: 10px; align-items: center; }

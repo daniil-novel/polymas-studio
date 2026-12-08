@@ -12,6 +12,13 @@ test('managed case uses the daemon, live team chats and all three exports', asyn
   await expect(page.getByText('19 участников', { exact: false })).toBeVisible();
   await page.getByLabel('Пояснения к демо').check();
   await expect(page.getByRole('region', { name: 'Пояснение к демо' })).toContainText('Постановка целей');
+  await page.getByText('Состав, навыки и портреты', { exact: true }).click();
+  await page.getByRole('button', { name: 'Изменить портрет TechLead', exact: true }).click();
+  const member = page.getByRole('dialog', { name: 'Участник сценария · TechLead' });
+  await member.getByLabel('Возраст', { exact: true }).fill('Около 45 лет');
+  await member.getByRole('button', { name: 'Сохранить участника' }).click();
+  await expect(member).toHaveCount(0);
+  await page.getByText('Состав, навыки и портреты', { exact: true }).click();
   const start = page.getByRole('button', { name: 'Запустить моделирование' });
   await expect(start).toBeEnabled({ timeout: 20_000 });
   await start.click();

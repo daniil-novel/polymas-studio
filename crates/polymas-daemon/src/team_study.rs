@@ -11,7 +11,7 @@ use polymas_core::{
     storage::{EventInput, Stored},
     team_study::{
         CaseStudy, Collaboration, Mode, Phase, Record, RecordKind, Source, Study, StudySettings,
-        warnings,
+        TEAM_ROLES, warnings,
     },
 };
 use serde::Deserialize;
@@ -29,6 +29,7 @@ pub fn routes() -> Router<AppState> {
         .route("/api/team-studies/{id}/next", post(advance))
         .route("/api/team-studies/{id}/decision", post(decide))
         .route("/api/team-studies/{id}/review", post(review_check))
+        .route("/api/team-studies/{id}/members", post(edit_member))
         .route(
             "/api/team-studies/{id}/observer-profile",
             post(observer_profile),
@@ -48,7 +49,7 @@ async fn list(State(state): State<AppState>) -> std::result::Result<Json<Value>,
         })
         .collect();
     Ok(Json(json!({"case":CaseStudy::default(),"runs":runs,
-        "participantEnabled":state.participant_relay.is_some(),"settings":StudySettings::default()})))
+        "participantEnabled":state.participant_relay.is_some(),"settings":StudySettings::default(),"teamRoles":TEAM_ROLES})))
 }
 
 #[derive(Deserialize)]
@@ -69,6 +70,7 @@ async fn create(
     let mut by_name = BTreeMap::new();
     let mut settings = input.settings.unwrap_or_default();
     let pair_id = input.copy_from.clone();
+    let mut copied_members = Vec::new();
     if let Some(from) = input.copy_from {
         let saved = engine
             .workspace
@@ -80,8 +82,9 @@ async fn create(
             "Для сравнения нужен один кейс",
         )?;
         settings = saved.value.settings;
-        for member in saved.value.members {
-            by_name.insert(member.name, member.portrait);
+        copied_members = saved.value.members;
+        for member in &copied_members {
+            by_name.insert(member.name.clone(), member.portrait.clone());
         }
     } else {
         for agent in config
@@ -98,6 +101,12 @@ async fn create(
     let mut study = Study::new(input.case, input.mode, &by_name)?;
     study.settings = settings;
     study.pair_id = pair_id;
+    for member in &mut study.members {
+        if let Some(copy) = copied_members.iter().find(|copy| copy.id == member.id) {
+            member.team_roles.clone_from(&copy.team_roles);
+            member.skills.clone_from(&copy.skills);
+        }
+    }
     study.append(system(
         "product",
         RecordKind::Brief,
@@ -124,6 +133,49 @@ pub(crate) async fn read(state: &AppState, id: &str) -> Result<Stored<Study>> {
         .db
         .get(RUNS, id)?
         .ok_or_else(|| Error::NotFound("Прогон не найден".into()))
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct MemberEdit {
+    revision: i64,
+    member_id: String,
+    portrait_version: u32,
+    fields: BTreeMap<String, String>,
+    team_roles: Vec<String>,
+    skills: Vec<String>,
+}
+
+async fn edit_member(
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+    Json(input): Json<MemberEdit>,
+) -> std::result::Result<Json<Stored<Study>>, ApiError> {
+    let mut saved = read(&state, &id).await?;
+    require(
+        saved.revision == input.revision
+            && saved.value.step == 0
+            && saved.value.waiting_for.is_none(),
+        "Портреты сценария закрепляются перед первым ходом",
+    )?;
+    require(
+        (1..=2).contains(&input.team_roles.len())
+            && input.team_roles.iter().all(|role| TEAM_ROLES.contains(&role.as_str()))
+            && (input.team_roles.len() < 2 || input.team_roles[0] != input.team_roles[1]),
+        "Выберите до двух разных командных ролей",
+    )?;
+    require(
+        input.skills.len() <= 12
+            && input.skills.iter().all(|skill| !skill.trim().is_empty() && skill.len() <= 120),
+        "Можно указать до 12 навыков",
+    )?;
+    let member = saved.value.members.iter_mut().find(|member| member.id == input.member_id)
+        .ok_or_else(|| Error::NotFound("Место в группе не найдено".into()))?;
+    require(member.portrait.version == input.portrait_version, "Версия портрета изменилась")?;
+    member.portrait = member.portrait.next(input.fields)?;
+    member.team_roles = input.team_roles;
+    member.skills = input.skills;
+    Ok(Json(write(&state, saved).await?))
 }
 
 async fn detail(
@@ -610,12 +662,13 @@ async fn execute_turn(
     let prompt = format!(
         "Учебное моделирование PolyMAS. Роль: {display}. Руководитель пилота: {lead}.\n\
          Работайте с данными сценария. Обсуждение и оценка, без действий во внешней инфраструктуре.\n\
-         Кейс: {}\nКонтекст версии {}: {}\nХод: {}\nЖурнал: {}\nПодтверждённые предупреждения: {}\n\
+         Кейс: {}\nКонтекст версии {}: {}\nКомандные роли и навыки: {}\nХод: {}\nЖурнал: {}\nПодтверждённые предупреждения: {}\n\
          Верните объект JSON без разметки с полями message (текст), confirmed (bool, \
          для проверки и решения), criterion (код или описание критерия, если он реально применён).",
         serde_json::to_string(&study.case)?,
         study.context_version,
         serde_json::to_string(&study.settings)?,
+        serde_json::to_string(&actor.as_ref().map(|member| (&member.team_roles, &member.skills)))?,
         turn.topic,
         serde_json::to_string(&relevant)?,
         serde_json::to_string(&review)?

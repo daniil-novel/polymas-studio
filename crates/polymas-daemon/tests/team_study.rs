@@ -327,3 +327,57 @@ async fn independent_drafts_are_hidden_until_the_shared_review() {
         2
     );
 }
+
+#[tokio::test]
+async fn scenario_member_keeps_its_own_portrait_roles_and_skills_across_a_pair() {
+    let root = tempfile::tempdir().unwrap();
+    let state = AppState::new(Engine::open(root.path()).unwrap(), OWNER.into(), vec![]).unwrap();
+    let capture = Arc::new(StudyExecutor::default());
+    *state.runtime_options.write().await = Some(RuntimeOptions::new(capture.clone(), 1).unwrap());
+    let app = router(state);
+    let path = "/api/team-studies";
+    let template = ok(&app, path, None).await;
+    let study = ok(
+        &app,
+        path,
+        Some(json!({"case":template["case"],"mode":"intervention"})),
+    )
+    .await;
+    let id = study["value"]["id"].as_str().unwrap();
+    let edited = ok(
+        &app,
+        &format!("{path}/{id}/members"),
+        Some(json!({
+            "revision": study["revision"],
+            "memberId":"po",
+            "portraitVersion":0,
+            "fields":{"notes":"Выбирает подтверждённый пример.\nСверяет \"скрытые\" сигналы."},
+            "teamRoles":["Координатор","Оценщик"],
+            "skills":["Приоритизация","Критерии выпуска"]
+        })),
+    )
+    .await;
+    let paired = ok(
+        &app,
+        path,
+        Some(json!({"case":template["case"],"mode":"baseline","copyFrom":id})),
+    )
+    .await;
+    assert_eq!(
+        edited["value"]["members"][0]["portrait"],
+        paired["value"]["members"][0]["portrait"]
+    );
+    assert_eq!(paired["value"]["members"][0]["skills"][1], "Критерии выпуска");
+    let resolved = ok(
+        &app,
+        &format!("{path}/{id}/next"),
+        Some(json!({"revision":edited["revision"]})),
+    )
+    .await;
+    assert_eq!(resolved["value"]["step"], 1);
+    let requests = capture.0.lock().unwrap();
+    assert!(
+        requests[0].developer_instructions.as_ref().unwrap()
+            .contains("подтверждённый пример")
+    );
+}

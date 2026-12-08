@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import type { ApiClient } from './api';
 import type { Stored } from './types';
+import { StudyMemberEditor, type MemberPatch, type StudyMember } from './StudyMemberEditor';
 import { GraphView } from './graph/GraphView';
 import type { GraphProjection } from './graph/model';
 import './team-study.css';
@@ -55,7 +56,7 @@ interface Study {
   id: string;
   case: CaseStudy;
   mode: Mode;
-  members: { id: string; name: string; channel: string; role: string; grade: string; source: string; teamRoles: string[] }[];
+  members: StudyMember[];
   channels: Record<string, string>;
   records: Event[];
   warnings: Warning[];
@@ -71,7 +72,7 @@ interface Study {
   contextVersion: number;
   pairId?: string | null;
 }
-interface Overview { case: CaseStudy; runs: Summary[]; participantEnabled: boolean; settings: Settings }
+interface Overview { case: CaseStudy; runs: Summary[]; participantEnabled: boolean; settings: Settings; teamRoles: string[] }
 const modes: Record<Mode, string> = {
   baseline: 'A · Штатное согласование',
   intervention: 'B · Управляемый прогон',
@@ -145,6 +146,8 @@ export function TeamStudyWorkspace({ client, ready }: { client: ApiClient; ready
   const [demoNotes, setDemoNotes] = useState(false);
   const [visibleMoment, setVisibleMoment] = useState<number | null>(null);
   const [graphOpen, setGraphOpen] = useState(false);
+  const [editMember, setEditMember] = useState<StudyMember | null>(null);
+  const [teamRoles, setTeamRoles] = useState<string[]>([]);
   const [selectedMember, setSelectedMember] = useState<string | null>(null);
   const [mode, setMode] = useState<Mode>('intervention');
   const [current, setCurrent] = useState<Stored<Study> | null>(null);
@@ -179,6 +182,7 @@ export function TeamStudyWorkspace({ client, ready }: { client: ApiClient; ready
       if (controller.signal.aborted) return;
       setDraft(value.case);
       setSettings(value.settings);
+      setTeamRoles(value.teamRoles);
       setRuns(value.runs);
       setParticipantEnabled(value.participantEnabled);
     }).catch((failure: unknown) => {
@@ -297,6 +301,14 @@ export function TeamStudyWorkspace({ client, ready }: { client: ApiClient; ready
     });
   }
 
+  async function saveMember(patch: MemberPatch) {
+    if (!current || !study) return;
+    const updated = await client.request<Stored<Study>>(path + '/' + study.id + '/members', {
+      ...patch, revision: current.revision,
+    });
+    setCurrent(updated);
+  }
+
   async function requestCheck() {
     if (!current || !study) return;
     await action(async () => {
@@ -406,6 +418,22 @@ export function TeamStudyWorkspace({ client, ready }: { client: ApiClient; ready
         {study.observerStatus.startsWith('OBS-01') && <button disabled={busy} onClick={() => void selectDefaultObserver()}>
           Использовать профиль Codex по умолчанию
         </button>}
+        <details className="study-roster">
+          <summary>Состав, навыки и портреты</summary>
+          <table>
+            <thead><tr><th>Участник</th><th>Подкоманда</th><th>Командные роли</th><th>Навыки</th><th>Портрет</th></tr></thead>
+            <tbody>{study.members.map((member) => <tr key={member.id}>
+              <th>{member.name}</th><td>{study.channels[member.channel]}</td>
+              <td>{member.teamRoles.join(', ')}</td><td>{member.skills.join(', ')}</td>
+              <td><button type="button" disabled={busy || study.step !== 0 || !!study.waitingFor}
+                aria-label={'Изменить портрет ' + member.name} onClick={() => setEditMember(member)}>
+                v{member.portrait.version} · Изменить
+              </button></td>
+            </tr>)}</tbody>
+          </table>
+        </details>
+        {editMember && <StudyMemberEditor key={editMember.id} member={editMember} roles={teamRoles}
+          onClose={() => setEditMember(null)} onSave={saveMember} />}
         <details className="study-graph" open={graphOpen} onToggle={(event) => setGraphOpen(event.currentTarget.open)}>
           <summary>Граф состава и согласования</summary>
           {graphOpen && <div className="study-graph-canvas">

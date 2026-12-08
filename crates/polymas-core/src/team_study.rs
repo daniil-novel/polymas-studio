@@ -307,6 +307,8 @@ pub struct Member {
     pub source: Source,
     #[serde(default)]
     pub team_roles: Vec<String>,
+    #[serde(default)]
+    pub skills: Vec<String>,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -411,6 +413,7 @@ impl Study {
                         .cloned()
                         .unwrap_or_else(|| training_portrait(key)),
                     team_roles: roles_for(key).iter().map(|name| (*name).into()).collect(),
+                    skills: skills_for(key).iter().map(|name| (*name).into()).collect(),
                     grade: if key == "lead" { "Lead" } else { "Middle" }.into(),
                     source: Source::Agent,
                 })
@@ -588,3 +591,27 @@ fn training_portrait(seat: &str) -> AgentPortrait {
         .next(BTreeMap::from([("notes".into(), details.into())]))
         .expect("bundled training portrait is valid")
 }
+
+fn skills_for(seat: &str) -> &'static [&'static str] {
+    match seat {
+        "po" => &["Приоритизация", "Критерии приёмки"],
+        "lead" | "d6" => &["Критерии выпуска", "Руководство пилотом"],
+        "a1" | "a2" | "a3" => &["Анализ требований", "Сверка фактов"],
+        "qa1" | "qa2" => &["Проверка нагрузки", "Проверка отката"],
+        "ops" => &["Поэтапный выпуск", "Откат"],
+        "support1" | "support2" => &["Эскалация", "Клиентская обратная связь"],
+        _ => &["Реализация", "Ревью"],
+    }
+}
+
+pub const TEAM_ROLES: &[&str] = &[
+    "Координатор",
+    "Формирователь",
+    "Генератор идей",
+    "Исследователь ресурсов",
+    "Оценщик",
+    "Душа команды",
+    "Реализатор",
+    "Доводчик",
+    "Специалист",
+];
