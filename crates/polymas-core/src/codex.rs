@@ -14,6 +14,7 @@ pub struct CodexRequest {
     pub model: Option<String>,
     pub sandbox: Sandbox,
     pub prompt: String,
+    pub developer_instructions: Option<String>,
     pub gateway: Option<McpLaunch>,
     pub timeout_seconds: u64,
     pub environment: std::collections::BTreeMap<String, String>,
@@ -94,6 +95,12 @@ pub fn build_arguments(request: &CodexRequest) -> Result<Vec<String>> {
         "-c".into(),
         format!("sandbox_mode={}", toml_string(sandbox)),
     ]);
+    if let Some(instructions) = &request.developer_instructions {
+        args.extend([
+            "-c".into(),
+            format!("developer_instructions={}", toml_string(instructions)),
+        ]);
+    }
     if let Some(model) = &request.model {
         require(
             !model.is_empty() && model.len() <= 200 && !model.contains(['\n', '\r']),
@@ -144,6 +151,14 @@ pub fn build_arguments(request: &CodexRequest) -> Result<Vec<String>> {
         args.push(session.clone());
     }
     args.push("-".into());
+    #[cfg(windows)]
+    require(
+        args.iter()
+            .map(|arg| arg.encode_utf16().count() * 2 + 3)
+            .sum::<usize>()
+            < 30_000,
+        "Системные инструкции превышают размер командной строки Windows",
+    )?;
     Ok(args)
 }
 

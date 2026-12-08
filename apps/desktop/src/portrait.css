@@ -1,0 +1,38 @@
+.portrait-modal {
+  width: min(1050px, 94vw);
+}
+.portrait-grid {
+  display: grid;
+  gap: 18px;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+}
+.portrait-fields,
+.portrait-preview {
+  max-height: 65vh;
+  overflow: auto;
+  padding: 8px;
+}
+.portrait-fields details {
+  margin-bottom: 12px;
+}
+.portrait-fields label {
+  display: grid;
+  gap: 5px;
+  margin: 9px 0;
+}
+.portrait-fields textarea {
+  width: 100%;
+  resize: vertical;
+}
+.portrait-preview pre {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.instance-portrait-button {
+  font-size: 0.8rem;
+  padding: 2px 6px;
+}
+@media (max-width: 760px) {
+  .portrait-grid { grid-template-columns: minmax(0, 1fr); }
+  .portrait-fields, .portrait-preview { max-height: 32vh; }
+}

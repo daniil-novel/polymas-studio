@@ -6,7 +6,7 @@ use crate::storage::{EventInput, Store, Stored};
 use crate::topology::{Architecture, Preset};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
-use std::collections::HashSet;
+use std::collections::{BTreeMap, HashSet};
 use std::path::{Path, PathBuf};
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -63,6 +63,11 @@ pub enum ConfigCommand {
         agent_id: String,
         name: String,
     },
+    SetAgentPortrait {
+        agent_id: String,
+        expected_version: u32,
+        fields: BTreeMap<String, String>,
+    },
     ArchiveAgent {
         agent_id: String,
     },
@@ -91,6 +96,7 @@ impl ConfigCommand {
             Self::CreateAgents { .. } => "agents.created",
             Self::PinRole { .. } => "agents.role_pinned",
             Self::RenameAgent { .. } => "agent.renamed",
+            Self::SetAgentPortrait { .. } => "agent.portrait_changed",
             Self::ArchiveAgent { .. } => "agent.archived",
             Self::ArchiveAgents { .. } => "agents.archived",
             Self::SetArchitecture { .. } => "architecture.changed",
@@ -375,6 +381,15 @@ impl Workspace {
                 candidate.registry.agent_mut(&agent_id)?.name = name;
                 json!({})
             }
+            ConfigCommand::SetAgentPortrait {
+                agent_id,
+                expected_version,
+                fields,
+            } => serde_json::to_value(candidate.registry.set_portrait(
+                &agent_id,
+                expected_version,
+                fields,
+            )?)?,
             ConfigCommand::ArchiveAgent { agent_id } => {
                 candidate.archive_agents(&[agent_id])?;
                 json!({})

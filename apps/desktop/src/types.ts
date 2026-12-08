@@ -75,12 +75,16 @@ export interface Binding {
   required: boolean;
   namespace: string;
 }
+export interface AgentPortrait {
+  version: number;
+  fields: Record<string, string>;
+}
 export interface Configuration {
   schemaVersion: number;
   id: string;
   name: string;
   createdAt: string;
-  registry: { roles: Role[]; agents: Agent[] };
+  registry: { roles: Role[]; agents: Agent[]; portraits?: Record<string, AgentPortrait> };
   architecture: Architecture;
   bindings: Binding[];
 }

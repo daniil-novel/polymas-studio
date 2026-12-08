@@ -137,11 +137,34 @@ pub struct BatchRequest {
 pub struct Registry {
     pub roles: Vec<RoleVersion>,
     pub agents: Vec<AgentInstance>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub portraits: BTreeMap<String, crate::portrait::AgentPortrait>,
     #[serde(default)]
     batch_receipts: BTreeMap<String, (BatchRequest, Vec<String>)>,
 }
 
 impl Registry {
+    pub fn set_portrait(
+        &mut self,
+        agent_id: &str,
+        expected_version: u32,
+        fields: BTreeMap<String, String>,
+    ) -> Result<crate::portrait::AgentPortrait> {
+        require(
+            self.agent(agent_id)?.status != AgentStatus::Archived,
+            "Портрет архивного экземпляра доступен для чтения",
+        )?;
+        let current = self.portraits.get(agent_id).cloned().unwrap_or_default();
+        if expected_version != current.version {
+            return Err(Error::Conflict("Портрет уже изменился. Обновите данные".into()));
+        }
+        let saved = current.next(fields)?;
+        if saved.version > 0 {
+            self.portraits.insert(agent_id.into(), saved.clone());
+        }
+        Ok(saved)
+    }
+
     pub fn create_role(&mut self, draft: RoleDraft) -> Result<RoleVersion> {
         draft.validate()?;
         let version = RoleVersion {

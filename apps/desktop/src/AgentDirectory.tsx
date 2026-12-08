@@ -3,6 +3,7 @@ import { Copy } from 'lucide-react';
 import { stateLabels, type Agent, type Snapshot } from './types';
 import type { GraphNode } from './graph/model';
 import './instances.css';
+import { AgentPortraitEditor } from './AgentPortraitEditor';
 import { AgentNameEditor, type RefreshWorkspace } from './AgentNameEditor';
 import type { Command } from './RoleEditor';
 import { AgentArchiveDialog } from './AgentArchiveDialog';
@@ -44,6 +45,7 @@ export function AgentDirectory({
   const [state, setState] = useState('active');
   const [order, setOrder] = useState('name-asc');
   const [editingId, setEditingId] = useState<string | null>(null);
+  const [portraitId, setPortraitId] = useState<string | null>(null);
   const [saved, setSaved] = useState(false);
   const [selection, setSelection] = useState<Set<string>>(() => new Set());
   const [archiving, setArchiving] = useState<string[] | null>(null);
@@ -202,6 +204,7 @@ export function AgentDirectory({
             return next;
           });
         }}
+        onPortrait={setPortraitId}
         onRename={
           refresh
             ? (id) => {
@@ -215,6 +218,16 @@ export function AgentDirectory({
         <p role="status" className="form-success">
           Имя экземпляра сохранено
         </p>
+      )}
+      {portraitId && (
+        <AgentPortraitEditor
+          key={portraitId}
+          agentId={portraitId}
+          snapshot={snapshot}
+          connected={connected}
+          command={command}
+          onClose={() => setPortraitId(null)}
+        />
       )}
       {editingId && refresh && (
         <AgentNameEditor
@@ -279,12 +292,14 @@ function InstanceRows({
   rows,
   columns,
   onRename,
+  onPortrait,
   selection,
   onToggle,
 }: {
   rows: Row[];
   columns: { id: InstanceColumnId; title: string; width: number }[];
   onRename?: (id: string) => void;
+  onPortrait: (id: string) => void;
   selection: Set<string>;
   onToggle: (id: string) => void;
 }) {
@@ -393,6 +408,13 @@ function InstanceRows({
                       row.agent.name
                     )}
                   </span>
+                  <button
+                    className="instance-portrait-button"
+                    aria-label={'Портрет ' + row.agent.name}
+                    onClick={() => onPortrait(row.agent.id)}
+                  >
+                    Портрет
+                  </button>
                 </td>
                 {visible.has('id') && (
                   <td title={row.agent.id}>
