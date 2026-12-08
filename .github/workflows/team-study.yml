@@ -1,0 +1,50 @@
+name: Team study acceptance
+on: [push, pull_request]
+permissions:
+  contents: read
+jobs:
+  end-to-end:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+          cache: npm
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: actions/setup-python@v6
+        with:
+          python-version: '3.11'
+      - run: python -m pip install -r requirements-team-report.txt
+      - run: sudo apt-get update && sudo apt-get install -y fonts-dejavu-core
+      - run: npm ci
+      - run: cargo build -p polymas-daemon
+      - run: cargo test -p polymas-core --test team_study --test agent_portraits
+      - run: cargo test -p polymas-daemon --test team_study --test portrait_runtime
+        env:
+          POLYMAS_TEST_PDF: '1'
+      - run: npx playwright install --with-deps chromium
+      - name: Browser against the daemon and CLI transport fixture
+        shell: bash
+        run: |
+          set -euo pipefail
+          work_area="$(mktemp -d)"
+          export POLYMAS_STUDY_E2E_TOKEN="study-browser-test-owner-0123456789"
+          export POLYMAS_CONTROL_TOKEN="$POLYMAS_STUDY_E2E_TOKEN"
+          { echo '#!/usr/bin/env python3'; cat tests/e2e/fixtures/study_codex.py; } > "$work_area/codex"
+          chmod 700 "$work_area/codex"
+          target/debug/polymas-daemon --workspace "$work_area/workspace" --port 8787 --dev --codex "$work_area/codex" > "$work_area/daemon.log" 2>&1 &
+          daemon_pid=$!
+          trap 'kill "$daemon_pid" 2>/dev/null || true' EXIT
+          for attempt in {1..100}; do
+            if curl -sf -H "Authorization: Bearer $POLYMAS_CONTROL_TOKEN" http://127.0.0.1:8787/api/state > /dev/null; then break; fi
+            sleep .2
+          done
+          curl -sf -H "Authorization: Bearer $POLYMAS_CONTROL_TOKEN" http://127.0.0.1:8787/api/state > /dev/null
+          npx playwright test -c playwright.team-study.config.ts
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: team-study-browser
+          path: test-results/
+          retention-days: 7

@@ -1,0 +1,168 @@
+use axum::{
+    Router,
+    body::Body,
+    http::{Request, StatusCode},
+};
+use http_body_util::BodyExt;
+use polymas_core::{
+    codex::{CodexRequest, CodexResult, build_arguments},
+    engine::Engine,
+    process::ProcessEvent,
+};
+use polymas_daemon::{
+    AppState, router,
+    runtime::{Execution, Executor, RuntimeOptions},
+};
+use serde_json::{Value, json};
+use std::sync::{Arc, Mutex};
+use tokio::sync::{mpsc, watch};
+use tower::ServiceExt;
+
+const OWNER: &str = "team-study-integration-owner-test-key";
+
+#[derive(Default)]
+struct StudyExecutor(Mutex<Vec<CodexRequest>>);
+
+impl Executor for StudyExecutor {
+    fn execute(
+        &self,
+        request: CodexRequest,
+        _sender: mpsc::Sender<ProcessEvent>,
+        _cancel: watch::Receiver<bool>,
+    ) -> Execution {
+        let prompt = &request.prompt;
+        let message = if prompt.contains("Составьте итоговый отчёт") {
+            "Проверьте критерии пилота. Ответственный — QA. Сверьте E4 и E5."
+        } else {
+            "Контрольная реплика по учебному пилоту"
+        };
+        let confirmed = prompt.contains("Роль: QA Auto 1");
+        self.0.lock().unwrap().push(request);
+        Box::pin(async move {
+            Ok(CodexResult {
+                session_id: uuid::Uuid::new_v4().to_string(),
+                pid: 123,
+                output: json!({"message":message,"confirmed":confirmed,"criterion":""}).to_string(),
+                usage: None,
+            })
+        })
+    }
+}
+
+async fn call(app: &Router, path: &str, body: Option<Value>) -> (StatusCode, Value) {
+    let request = Request::builder()
+        .method(if body.is_some() { "POST" } else { "GET" })
+        .uri(path)
+        .header("authorization", format!("Bearer {OWNER}"))
+        .header("content-type", "application/json")
+        .body(body.map_or_else(Body::empty, |value| Body::from(value.to_string())))
+        .unwrap();
+    let result = app.clone().oneshot(request).await.unwrap();
+    let status = result.status();
+    let bytes = result.into_body().collect().await.unwrap().to_bytes();
+    (status, serde_json::from_slice(&bytes).unwrap())
+}
+
+async fn ok(app: &Router, path: &str, body: Option<Value>) -> Value {
+    let (status, data) = call(app, path, body).await;
+    assert!(status.is_success(), "{path}: {status} {data}");
+    data
+}
+
+#[tokio::test]
+async fn scenario_replay_preserves_warning_evidence_chat_authors_and_report() {
+    let temp = tempfile::tempdir().unwrap();
+    let state = AppState::new(Engine::open(temp.path()).unwrap(), OWNER.into(), vec![]).unwrap();
+    let capture = Arc::new(StudyExecutor::default());
+    *state.runtime_options.write().await = Some(RuntimeOptions::new(capture.clone(), 1).unwrap());
+    let app = router(state);
+    let response = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .uri("/api/team-studies")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
+
+    let template = ok(&app, "/api/team-studies", None).await;
+    let mut study = ok(
+        &app,
+        "/api/team-studies",
+        Some(json!({"case":template["case"],"mode":"intervention"})),
+    )
+    .await;
+    assert_eq!(study["value"]["members"].as_array().unwrap().len(), 19);
+    let path = format!("/api/team-studies/{}", study["value"]["id"].as_str().unwrap());
+    let next = format!("{path}/next");
+    let decision = format!("{path}/decision");
+    assert!(
+        !call(
+            &app,
+            &decision,
+            Some(json!({"revision":study["revision"],"apply":true,"reason":""})),
+        )
+        .await
+        .0
+        .is_success()
+    );
+    for _ in 0..9 {
+        study = ok(&app, &next, Some(json!({"revision":study["revision"]}))).await;
+    }
+    assert_eq!(study["value"]["paused"], true);
+    assert_eq!(study["value"]["completed"], false);
+    let warning = &study["value"]["warnings"][0];
+    assert_eq!(warning["code"], "PSY-LEAD-01");
+    assert_eq!(warning["evidence"], json!([4, 5, 6, 7, 8, 9]));
+
+    study = ok(
+        &app,
+        &decision,
+        Some(json!({"revision":study["revision"],"apply":true,"reason":""})),
+    )
+    .await;
+    assert_eq!(study["value"]["transferred"], true);
+    for _ in 0..3 {
+        study = ok(&app, &next, Some(json!({"revision":study["revision"]}))).await;
+    }
+    assert_eq!(study["value"]["completed"], true);
+    assert_eq!(study["value"]["channels"]["pilot"], "Пилот");
+
+    {
+        let requests = capture.0.lock().unwrap();
+        let observer: Vec<_> = requests.iter().filter(|request| request.model.is_some()).collect();
+        assert_eq!(observer.len(), 2);
+        let args = build_arguments(observer[0]).unwrap().join(" ");
+        for setting in ["gpt-6.2-sol", "model_reasoning_effort=", "service_tier="] {
+            assert!(args.contains(setting), "{args}");
+        }
+        assert!(requests[9].prompt.contains("Руководитель пилота: Developer 6"));
+    }
+
+    drop(app);
+    let reopened = router(
+        AppState::new(Engine::open(temp.path()).unwrap(), OWNER.into(), vec![]).unwrap(),
+    );
+    let replay = ok(&reopened, &path, None).await;
+    assert_eq!(replay, study);
+    let log = ok(&reopened, &format!("{path}/export/log"), None).await;
+    let rows: Vec<Value> = log["text"]
+        .as_str()
+        .unwrap()
+        .lines()
+        .map(|line| serde_json::from_str(line).unwrap())
+        .collect();
+    assert_eq!(rows[4]["source"], "agent");
+    assert_eq!(rows[4]["kind"], "qa_confirmed");
+    assert!(rows.iter().any(|row| row["criterion"] == "PSY-LEAD-01"));
+    let plain = ok(&reopened, &format!("{path}/export/txt"), None).await;
+    assert!(plain["text"].as_str().unwrap().contains("E5 "));
+    if std::env::var_os("POLYMAS_TEST_PDF").is_some() {
+        let pdf = ok(&reopened, &format!("{path}/export/pdf"), None).await;
+        let bytes: Vec<u8> = serde_json::from_value(pdf["bytes"].clone()).unwrap();
+        assert!(bytes.starts_with(b"%PDF-"));
+    }
+}

@@ -1,0 +1,52 @@
+import { expect, test } from '@playwright/test';
+import { readFile } from 'node:fs/promises';
+
+test('managed case uses the daemon, live team chats and all three exports', async ({ page }) => {
+  const token = process.env.POLYMAS_STUDY_E2E_TOKEN;
+  test.skip(!token, 'Run through the team study browser workflow with the local daemon');
+  await page.setViewportSize({ width: 1440, height: 1100 });
+  await page.goto('/#connect=' + encodeURIComponent(token ?? ''));
+  await page.getByRole('button', { name: 'Сценарии команды', exact: true }).click();
+  await page.getByRole('button', { name: 'Создать прогон', exact: true }).click();
+  await expect(page.getByText('19 участников', { exact: false })).toBeVisible();
+  const start = page.getByRole('button', { name: 'Запустить моделирование' });
+  await expect(start).toBeEnabled({ timeout: 20_000 });
+  await start.click();
+  const warning = page.getByRole('article').filter({ hasText: 'WARNING PSY-LEAD-01' });
+  await expect(warning).toBeVisible({ timeout: 45_000 });
+  for (const team of ['Разработка · Продукт', 'Разработка · Платформа',
+    'Разработка · Интеграции', 'Качество и эксплуатация']) {
+    await expect(page.getByRole('list', { name: 'Сообщения · ' + team }).getByRole('listitem').first())
+      .toBeVisible();
+  }
+  await warning.getByText('Психологическая практика').click();
+  await expect(warning.getByText('Амбидекстрическое лидерство')).toBeVisible();
+  await warning.getByRole('button', { name: 'E5', exact: true }).click();
+  await expect(page.locator('#study-event-5')).toHaveClass('selected');
+  await page.screenshot({ path: test.info().outputPath('team-warning.png'), fullPage: true });
+
+  await page.getByRole('button', { name: 'Применить в прогоне' }).click();
+  await expect(page.getByRole('heading', { name: 'Пилот', exact: true })).toBeVisible();
+  await start.click();
+  await expect(page.getByRole('heading', { name: 'Итоговый отчёт' })).toBeVisible({ timeout: 35_000 });
+
+  for (const [label, suffix] of [['Скачать .log', 'log'], ['Скачать .txt', 'txt'], ['Скачать PDF', 'pdf']]) {
+    const [download] = await Promise.all([
+      page.waitForEvent('download'),
+      page.getByRole('button', { name: label, exact: true }).click(),
+    ]);
+    expect(download.suggestedFilename()).toMatch(new RegExp('[.]' + suffix + '$'));
+    const bytes = await readFile(await download.path());
+    if (suffix === 'pdf') expect(bytes.subarray(0, 5).toString()).toBe('%PDF-');
+    else expect(bytes.toString('utf8')).toContain('PSY-LEAD-01');
+  }
+  await page.screenshot({ path: test.info().outputPath('team-report.png'), fullPage: true });
+
+  const previous = await page.getByLabel('Сохранённые прогоны').inputValue();
+  await page.reload();
+  await page.getByRole('button', { name: 'Сценарии команды', exact: true }).click();
+  await page.getByLabel('Сохранённые прогоны').selectOption(previous);
+  await expect(page.getByRole('heading', { name: 'Итоговый отчёт' })).toBeVisible();
+  await page.getByRole('button', { name: 'Создать парный прогон' }).click();
+  await expect(page.getByRole('caption', { name: 'Сравнение прогонов' })).toBeVisible();
+});
