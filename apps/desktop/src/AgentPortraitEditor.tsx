@@ -99,7 +99,7 @@ export function PortraitFields({ draft, editable, onChange }: {
               <summary>{title}</summary>
               {entries.map(({id, label}) => (
                 <label key={id}>{label}
-                  <textarea rows={2} value={draft[id] ?? ''} disabled={!editable}
+                  <textarea aria-label={label} rows={2} value={draft[id] ?? ''} disabled={!editable}
                     onChange={(event) => onChange({ ...draft, [id]: event.target.value })} />
                 </label>
               ))}
