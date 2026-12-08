@@ -129,7 +129,7 @@ async fn adapter_receives_only_the_pinned_agent_portrait_and_starts_a_new_sessio
             .unwrap();
         assert!(!request.prompt.contains("Портрет-"));
         assert!(request.session_id.is_none());
-        applied.push(initial);
+        applied.push(initial.to_owned());
     }
     assert!(applied[0].contains("Портрет-первый"));
     assert!(applied[1].contains("Портрет-новый"));
