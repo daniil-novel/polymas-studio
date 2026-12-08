@@ -21,5 +21,6 @@ pub mod scheduler;
 pub mod secrets;
 pub mod sessions;
 pub mod storage;
+pub mod team_study;
 pub mod topology;
 pub mod workspace;

@@ -12,6 +12,8 @@ pub struct CodexRequest {
     pub workspace: PathBuf,
     pub session_id: Option<String>,
     pub model: Option<String>,
+    pub model_reasoning_effort: Option<String>,
+    pub service_tier: Option<String>,
     pub sandbox: Sandbox,
     pub prompt: String,
     pub developer_instructions: Option<String>,
@@ -95,6 +97,14 @@ pub fn build_arguments(request: &CodexRequest) -> Result<Vec<String>> {
         "-c".into(),
         format!("sandbox_mode={}", toml_string(sandbox)),
     ]);
+    for (key, value) in [
+        ("model_reasoning_effort", &request.model_reasoning_effort),
+        ("service_tier", &request.service_tier),
+    ] {
+        if let Some(value) = value {
+            args.extend(["-c".into(), format!("{key}={}", toml_string(value))]);
+        }
+    }
     if let Some(instructions) = &request.developer_instructions {
         args.extend([
             "-c".into(),

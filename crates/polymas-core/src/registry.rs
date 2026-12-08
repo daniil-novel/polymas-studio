@@ -156,7 +156,9 @@ impl Registry {
         )?;
         let current = self.portraits.get(agent_id).cloned().unwrap_or_default();
         if expected_version != current.version {
-            return Err(Error::Conflict("Портрет уже изменился. Обновите данные".into()));
+            return Err(Error::Conflict(
+                "Портрет уже изменился. Обновите данные".into(),
+            ));
         }
         let saved = current.next(fields)?;
         if saved.version > 0 {

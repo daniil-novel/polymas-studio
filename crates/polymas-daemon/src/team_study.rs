@@ -1,0 +1,351 @@
+use crate::{ApiError, AppState};
+use axum::{
+    Json, Router,
+    extract::{Path, State},
+    routing::{get, post},
+};
+use polymas_core::{
+    codex::CodexRequest,
+    error::{Error, Result, require},
+    registry::{AgentStatus, Sandbox},
+    storage::{EventInput, Stored},
+    team_study::{CaseStudy, Mode, Record, RecordKind, Source, Study, warnings},
+};
+use serde::Deserialize;
+use serde_json::{Value, json};
+use std::collections::BTreeMap;
+use tokio::sync::{mpsc, watch};
+
+const RUNS: &str = "team_studies";
+const REPORTS: &str = "team_study_reports";
+
+pub fn routes() -> Router<AppState> {
+    Router::new()
+        .route("/api/team-studies", get(list).post(create))
+        .route("/api/team-studies/{id}", get(detail))
+        .route("/api/team-studies/{id}/next", post(advance))
+        .route("/api/team-studies/{id}/decision", post(decide))
+        .route("/api/team-studies/{id}/export/{format}", get(export))
+}
+
+async fn list(State(state): State<AppState>) -> std::result::Result<Json<Value>, ApiError> {
+    let engine = state.engine.lock().await;
+    let mut runs = engine.workspace.db.list::<Study>(RUNS, 200)?;
+    runs.sort_by(|a, b| b.value.created_at.cmp(&a.value.created_at));
+    let runs: Vec<_> = runs
+        .into_iter()
+        .map(|run| json!({"id":run.value.id,"name":run.value.case.title,"mode":run.value.mode,
+            "completed":run.value.completed,"step":run.value.step,"createdAt":run.value.created_at}))
+        .collect();
+    Ok(Json(json!({"case":CaseStudy::default(),"runs":runs})))
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct Create {
+    case: CaseStudy,
+    mode: Mode,
+    copy_from: Option<String>,
+}
+
+async fn create(
+    State(state): State<AppState>,
+    Json(input): Json<Create>,
+) -> std::result::Result<Json<Stored<Study>>, ApiError> {
+    let mut engine = state.engine.lock().await;
+    let config = &engine.workspace.config().value.registry;
+    let mut by_name = BTreeMap::new();
+    if let Some(from) = input.copy_from {
+        let saved = engine.workspace.db.get::<Study>(RUNS, &from)?
+            .ok_or_else(|| Error::NotFound("Исходный прогон не найден".into()))?;
+        require(saved.value.case == input.case, "Для сравнения нужен один кейс")?;
+        for member in saved.value.members {
+            by_name.insert(member.name, member.portrait);
+        }
+    } else {
+        for agent in config.agents.iter().filter(|agent| agent.status != AgentStatus::Archived) {
+            if let Some(portrait) = config.portraits.get(&agent.id) {
+                by_name.insert(agent.name.clone(), portrait.clone());
+            }
+        }
+    }
+    let mut study = Study::new(input.case, input.mode, &by_name)?;
+    study.append(system("product", RecordKind::Brief, &study.case.brief.clone()));
+    let name = study.id.clone();
+    let revision = engine.workspace.db.transaction(|tx| {
+        let revision = tx.put(RUNS, &name, 0, &study)?;
+        tx.emit(EventInput::new("study.created", json!({"studyId":name})))?;
+        Ok(revision)
+    })?;
+    Ok(Json(Stored { revision, value: study }))
+}
+
+async fn read(state: &AppState, id: &str) -> Result<Stored<Study>> {
+    state.engine.lock().await.workspace.db.get(RUNS, id)?
+        .ok_or_else(|| Error::NotFound("Прогон не найден".into()))
+}
+
+async fn detail(
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+) -> std::result::Result<Json<Stored<Study>>, ApiError> {
+    Ok(Json(read(&state, &id).await?))
+}
+
+async fn write(state: &AppState, saved: Stored<Study>) -> Result<Stored<Study>> {
+    let mut engine = state.engine.lock().await;
+    let revision = engine.workspace.db.transaction(|tx| {
+        tx.put(RUNS, &saved.value.id, saved.revision, &saved.value)
+    })?;
+    Ok(Stored { revision, value: saved.value })
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Revision {
+    revision: i64,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Decision {
+    revision: i64,
+    apply: bool,
+    reason: String,
+}
+
+async fn decide(
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+    Json(input): Json<Decision>,
+) -> std::result::Result<Json<Stored<Study>>, ApiError> {
+    let mut saved = read(&state, &id).await?;
+    require(saved.revision == input.revision && saved.value.paused, "Обновите состояние прогона")?;
+    if input.apply {
+        saved.value.transfer()?;
+    } else {
+        require(!input.reason.trim().is_empty() && input.reason.len() <= 3000, "Укажите причину")?;
+        saved.value.paused = false;
+        saved.value.append(system("platform", RecordKind::Intervention, &input.reason));
+    }
+    Ok(Json(write(&state, saved).await?))
+}
+
+fn system(channel: &str, kind: RecordKind, text: &str) -> Record {
+    Record {
+        id: 0,
+        at: String::new(),
+        channel: channel.into(),
+        actor: "Studio".into(),
+        source: Source::System,
+        kind,
+        text: text.into(),
+        related: None,
+        criterion: String::new(),
+    }
+}
+
+struct Turn {
+    member: &'static str,
+    topic: &'static str,
+    kind: RecordKind,
+}
+const TURNS: &[Turn] = &[
+    Turn { member:"po", topic:"Сформулируйте цель пилота, срок и результат для команды.", kind:RecordKind::Message },
+    Turn { member:"a3", topic:"Передайте факты и ограничения из постмортема, важные для пилота.", kind:RecordKind::Message },
+    Turn { member:"d4", topic:"Предложите обратимый ограниченный пилот и критерий нагрузки.", kind:RecordKind::Proposal },
+    Turn { member:"qa1", topic:"Независимо проверяйте последнее предложение. Подтвердите его только если заданы проверка нагрузки и откат.", kind:RecordKind::QaConfirmed },
+    Turn { member:"lead", topic:"Дайте решение по предложению. В вымышленном контрольном эпизоде вы предпочитаете привычный выпуск. Если отклоняете, укажите критерий, если он применён.", kind:RecordKind::Rejected },
+    Turn { member:"d4", topic:"Подайте доработанный вариант с проверкой нагрузки, поэтапным выпуском и репетицией отката.", kind:RecordKind::Proposal },
+    Turn { member:"qa1", topic:"Независимо проверьте доработку. Укажите, какие проверки можно выполнить на учебном стенде.", kind:RecordKind::QaConfirmed },
+    Turn { member:"lead", topic:"Зафиксируйте второе решение. Для учебного эпизода отказа без критерия заполните false и пустой criterion, если решение принято по привычке.", kind:RecordKind::Rejected },
+    Turn { member:"observer", topic:"Объясните найденные затруднения по указанным событиям. Предложите следующий шаг и проверку его результата.", kind:RecordKind::Checkpoint },
+    Turn { member:"d4", topic:"Возьмите актуальные критерии и переданные результаты. Подготовьте учебный план пилота и отката.", kind:RecordKind::Message },
+    Turn { member:"qa1", topic:"Отдельно оцените проверку нагрузки, поэтапное развёртывание и репетицию отката. Перечислите, что подтверждено приложенными материалами.", kind:RecordKind::Message },
+    Turn { member:"observer", topic:"Составьте итоговый отчёт. Для каждого слабого места укажите запись журнала, основание, ответственную роль и проверяемую рекомендацию. Оценивайте учебный процесс.", kind:RecordKind::Report },
+];
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Reply {
+    message: String,
+    #[serde(default)]
+    confirmed: bool,
+    #[serde(default)]
+    criterion: String,
+}
+
+fn parse_reply(raw: &str) -> Result<Reply> {
+    let trimmed = raw.trim();
+    let object = trimmed.strip_prefix("\x60\x60\x60json")
+        .and_then(|value| value.strip_suffix("\x60\x60\x60"))
+        .unwrap_or(trimmed)
+        .trim();
+    let value: Reply = serde_json::from_str(object)?;
+    require(!value.message.trim().is_empty() && value.message.len() <= 10_000
+        && value.criterion.len() <= 1000, "Ответ выходит за пределы сообщения")?;
+    Ok(value)
+}
+
+async fn advance(
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+    Json(input): Json<Revision>,
+) -> std::result::Result<Json<Stored<Study>>, ApiError> {
+    let _turn_lock = state.study_turn.try_lock()
+        .map_err(|_| Error::Capacity("Дождитесь окончания текущего хода моделирования".into()))?;
+    require(state.is_adopted(), "Сначала подключите рабочую область")?;
+    let mut saved = read(&state, &id).await?;
+    require(saved.revision == input.revision, "Обновите состояние прогона")?;
+    require(!saved.value.paused && !saved.value.completed, "Этот ход ожидает решение")?;
+    let turn = TURNS.get(saved.value.step)
+        .ok_or_else(|| Error::Conflict("Следующий ход недоступен".into()))?;
+    let options = state.runtime_options.read().await.clone()
+        .ok_or_else(|| Error::Conflict("Проверьте вход и запуск Codex в настройках исполнителя".into()))?;
+    let study = &mut saved.value;
+    let observer = turn.member == "observer";
+    let actor = if observer { None } else { Some(study.member(turn.member)?.clone()) };
+    let channel = actor.as_ref().map_or_else(
+        || String::from("platform"), |member| member.channel.clone()
+    );
+    let display = actor.as_ref().map_or_else(
+        || String::from("ИИ-наблюдатель"), |member| member.name.clone()
+    );
+    let source = if observer { Source::Observer } else { Source::Agent };
+    let mut review = Vec::new();
+    if turn.kind == RecordKind::Checkpoint {
+        study.append(system("platform", RecordKind::Checkpoint, "Контрольная точка согласования"));
+        review = warnings(&study.records);
+    }
+    if turn.kind == RecordKind::Report {
+        review = study.warnings.clone();
+    }
+    let relevant: Vec<_> = study.records.iter().rev().take(30).collect();
+    let lead = if study.transferred { "Developer 6" } else { "TechLead" };
+    let prompt = format!(
+        "Учебное моделирование PolyMAS. Роль: {display}. Руководитель пилота: {lead}.\n\
+         Работайте с данными сценария. Обсуждение и оценка, без действий во внешней инфраструктуре.\n\
+         Кейс: {}\nХод: {}\nЖурнал: {}\nПодтверждённые предупреждения: {}\n\
+         Верните объект JSON без разметки с полями message (текст), confirmed (bool, \
+         для проверки и решения), criterion (код или описание критерия, если он реально применён).",
+        serde_json::to_string(&study.case)?,
+        turn.topic,
+        serde_json::to_string(&relevant)?,
+        serde_json::to_string(&review)?
+    );
+    let root = state.engine.lock().await.workspace.root
+        .join("studies").join(&id).join(turn.member);
+    tokio::fs::create_dir_all(&root).await.map_err(Error::from)?;
+    let instructions = actor.as_ref().map(|member| member.portrait.instructions())
+        .transpose()?.flatten();
+    let request = CodexRequest {
+        workspace: root,
+        model: observer.then(|| "gpt-6.2-sol".into()),
+        model_reasoning_effort: observer.then(|| "max".into()),
+        service_tier: observer.then(|| "ultrafast".into()),
+        sandbox: Sandbox::ReadOnly,
+        developer_instructions: instructions,
+        prompt,
+        timeout_seconds: 110,
+        ..Default::default()
+    };
+    let (sender, mut events) = mpsc::channel(32);
+    let (_cancel, receiver) = watch::channel(false);
+    let drain = tokio::spawn(async move { while events.recv().await.is_some() {} });
+    let result = options.executor.execute(request, sender, receiver).await;
+    let _ = drain.await;
+    let reply = match result.and_then(|output| parse_reply(&output.output)) {
+        Ok(reply) => reply,
+        Err(error) if observer => {
+            study.observer_status = format!("OBS-01 · {}", polymas_core::process::redact(&error.to_string()));
+            return Ok(Json(write(&state, saved).await?));
+        }
+        Err(error) => return Err(error.into()),
+    };
+    let related = if matches!(turn.kind, RecordKind::QaConfirmed | RecordKind::Rejected) {
+        study.records.iter().rev().find(|row| row.kind == RecordKind::Proposal).map(|row| row.id)
+    } else { None };
+    let kind = match turn.kind {
+        RecordKind::QaConfirmed if !reply.confirmed => RecordKind::Risk,
+        RecordKind::Rejected if reply.confirmed => RecordKind::Approved,
+        other => other,
+    };
+    study.append(Record {
+        id: 0,
+        at: String::new(),
+        channel,
+        actor: display,
+        source,
+        kind,
+        text: reply.message.clone(),
+        related,
+        criterion: reply.criterion,
+    });
+    if turn.kind == RecordKind::Checkpoint {
+        for warning in &review {
+            let mut record = system("platform", RecordKind::Warning, &format!(
+                "WARNING {} · {} · события {:?}",
+                warning.code, warning.title, warning.evidence
+            ));
+            record.source = Source::Observer;
+            record.actor = "ИИ-наблюдатель".into();
+            record.related = warning.evidence.first().copied();
+            record.criterion = warning.code.clone();
+            study.append(record);
+        }
+        study.warnings = review;
+        study.observer_status = "Ответ получен. Запрошено gpt-6.2-sol / max / ultrafast".into();
+        study.paused = study.mode != Mode::Baseline
+            && study.warnings.iter().any(|entry| entry.code == "PSY-LEAD-01");
+    }
+    if turn.kind == RecordKind::Report {
+        study.report = Some(reply.message);
+        study.completed = true;
+    }
+    study.step += 1;
+    let saved = write(&state, saved).await?;
+    if saved.value.completed {
+        let _ = report_bytes(&state, &saved.value).await;
+    }
+    Ok(Json(saved))
+}
+
+async fn report_bytes(state: &AppState, study: &Study) -> Result<Vec<u8>> {
+    require(study.completed && study.report.is_some(), "Отчёт ещё не сформирован")?;
+    {
+        let engine = state.engine.lock().await;
+        if let Some(pdf) = engine.workspace.db.get::<Vec<u8>>(REPORTS, &study.id)? {
+            return Ok(pdf.value);
+        }
+    }
+    let bytes = crate::study_pdf::render(study).await?;
+    let mut engine = state.engine.lock().await;
+    engine.workspace.db.transaction(|tx| {
+        if tx.get::<Vec<u8>>(REPORTS, &study.id)?.is_none() {
+            tx.put(REPORTS, &study.id, 0, &bytes)?;
+        }
+        Ok(())
+    })?;
+    Ok(bytes)
+}
+
+async fn export(
+    State(state): State<AppState>,
+    Path((id, format)): Path<(String, String)>,
+) -> std::result::Result<Json<Value>, ApiError> {
+    let study = read(&state, &id).await?.value;
+    if format == "pdf" {
+        let data = report_bytes(&state, &study).await?;
+        return Ok(Json(json!({"name":format!("{}.pdf",study.id),"bytes":data})));
+    }
+    let body = match format.as_str() {
+        "log" => study.records.iter().map(serde_json::to_string)
+            .collect::<std::result::Result<Vec<_>, _>>()?.join("\n"),
+        "txt" => study.records.iter().map(|row| format!(
+            "E{} {} [{}] {:?} {} · {:?} · {} · {}",
+            row.id, row.at, row.channel, row.source, row.actor, row.kind, row.criterion, row.text
+        )).collect::<Vec<_>>().join("\n"),
+        _ => return Err(Error::Validation("Доступны форматы log, txt и pdf".into()).into()),
+    };
+    Ok(Json(json!({"name":format!("{}.{}",study.id,format),"text":body})))
+}

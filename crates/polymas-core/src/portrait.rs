@@ -32,8 +32,9 @@ fn catalog() -> &'static Catalog {
     }
 
     CATALOG.get_or_init(|| {
-        let data: Data = serde_json::from_str(include_str!("../../../contracts/portrait-fields.json"))
-            .expect("portrait catalog is bundled with the application");
+        let data: Data =
+            serde_json::from_str(include_str!("../../../contracts/portrait-fields.json"))
+                .expect("portrait catalog is bundled with the application");
         Catalog {
             instruction: data.instruction,
             fields: data

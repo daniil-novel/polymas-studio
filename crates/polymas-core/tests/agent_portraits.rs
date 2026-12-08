@@ -81,9 +81,15 @@ fn portraits_are_versioned_per_agent_and_pinned_to_a_saved_run() {
 
     let engine = Engine::open(root.path()).unwrap();
     let pinned = serde_json::to_value(engine.run_configuration(&run.id).unwrap()).unwrap();
-    assert_eq!(pinned["registry"]["portraits"][&first]["fields"]["notes"], note);
+    assert_eq!(
+        pinned["registry"]["portraits"][&first]["fields"]["notes"],
+        note
+    );
     assert!(pinned["registry"]["portraits"].get(&second).is_none());
     let live = serde_json::to_value(&engine.workspace.config().value.registry).unwrap();
     assert_eq!(live["portraits"][&first]["version"], 2);
-    assert_eq!(live["portraits"][&second]["fields"]["education"], "Математика");
+    assert_eq!(
+        live["portraits"][&second]["fields"]["education"],
+        "Математика"
+    );
 }

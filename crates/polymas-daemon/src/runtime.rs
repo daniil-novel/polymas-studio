@@ -170,7 +170,10 @@ fn bind_session_portrait(
 ) -> Result<()> {
     let key = portrait_session_key(session)?;
     if let Some(saved) = tx.get::<u32>("session_portraits", &key)? {
-        require(saved.value == version, "Сессия закреплена за другим портретом")?;
+        require(
+            saved.value == version,
+            "Сессия закреплена за другим портретом",
+        )?;
     } else {
         tx.put("session_portraits", &key, 0, &version)?;
     }
@@ -226,7 +229,9 @@ async fn prepare(state: &AppState, task: &Task) -> Result<(CodexRequest, Attempt
             )?;
         }
         match runtime.session_id {
-            Some(id) if portrait_session_version(&engine.workspace.db, &id)? == portrait_version => {
+            Some(id)
+                if portrait_session_version(&engine.workspace.db, &id)? == portrait_version =>
+            {
                 Some(id)
             }
             _ => None,

@@ -43,11 +43,12 @@ import { GraphView } from './graph/GraphView';
 import { projectGraph } from './graph/model';
 import { useGraphPositions } from './graph/useGraphPositions';
 import { holonNavigation } from './graph/holons';
+import { TeamStudyWorkspace } from './TeamStudyWorkspace';
 import './styles.css';
 
 const defaultClient = createClient();
 type Page =
-  'graph' | 'agents' | 'tasks' | 'knowledge' | 'mcp' | 'approvals' | 'events' | 'settings';
+  'graph' | 'agents' | 'tasks' | 'knowledge' | 'mcp' | 'approvals' | 'events' | 'settings' | 'teamStudy';
 export function App({ client = defaultClient }: { client?: ApiClient }) {
   const data = useWorkspace(client);
   const { snapshot, events, connected, error } = data;
@@ -107,6 +108,7 @@ export function App({ client = defaultClient }: { client?: ApiClient }) {
     { id: 'agents' as const, label: 'Агенты', Icon: Users },
     { id: 'tasks' as const, label: 'Задачи', Icon: Box },
     { id: 'knowledge' as const, label: 'Знания', Icon: BookOpen },
+    { id: 'teamStudy' as const, label: 'Сценарии команды', Icon: Layers3 },
     { id: 'mcp' as const, label: 'MCP', Icon: Plug },
     { id: 'approvals' as const, label: 'Подтверждения', Icon: ShieldCheck },
     { id: 'events' as const, label: 'События', Icon: Activity },
@@ -414,6 +416,9 @@ export function App({ client = defaultClient }: { client?: ApiClient }) {
                 <div hidden={page !== 'mcp'}>
                   <McpWorkspace snapshot={snapshot} command={data.command} />
                 </div>
+                {page === 'teamStudy' && (
+                  <TeamStudyWorkspace client={client} ready={snapshot.runtime.ready} />
+                )}
                 {page === 'knowledge' && <KnowledgeWorkspace client={client} snapshot={snapshot} />}
                 {page === 'approvals' && (
                   <ApprovalWorkspace client={client} snapshot={snapshot} connected={connected} />

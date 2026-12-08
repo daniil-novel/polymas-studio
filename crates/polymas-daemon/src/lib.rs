@@ -15,6 +15,8 @@ pub mod knowledge_api;
 pub mod recording_api;
 pub mod run_api;
 pub mod runtime;
+mod study_pdf;
+pub mod team_study;
 use axum::{
     Json, Router,
     extract::{DefaultBodyLimit, Query, Request, State},
@@ -38,6 +40,7 @@ use tokio::sync::Mutex;
 #[derive(Clone)]
 pub struct AppState {
     pub engine: Arc<Mutex<Engine>>,
+    study_turn: Arc<Mutex<()>>,
     pub active: Arc<Mutex<std::collections::BTreeMap<String, tokio::sync::watch::Sender<bool>>>>,
     pub runtime_options: Arc<tokio::sync::RwLock<Option<runtime::RuntimeOptions>>>,
     pub runtime_status: Arc<tokio::sync::RwLock<run_api::RuntimeStatus>>,
@@ -57,6 +60,7 @@ impl AppState {
         polymas_core::sessions::SessionRegistry::migrate(&mut engine.workspace.db)?;
         Ok(Self {
             engine: Arc::new(Mutex::new(engine)),
+            study_turn: Arc::new(Mutex::new(())),
             active: Arc::new(Mutex::new(Default::default())),
             runtime_options: Arc::new(tokio::sync::RwLock::new(None)),
             runtime_status: Arc::new(tokio::sync::RwLock::new(Default::default())),
@@ -132,6 +136,7 @@ pub fn router(state: AppState) -> Router {
         .merge(connection_api::routes())
         .merge(knowledge_api::routes())
         .merge(export_api::routes())
+        .merge(team_study::routes())
         .route("/api/state", get(snapshot))
         .route("/api/configure", post(configure))
         .route("/api/events", get(events))
