@@ -41,3 +41,7 @@
 .study-fields { display: grid; grid-template-columns: repeat(auto-fit, minmax(200px, 1fr)); gap: 8px; padding-block: 8px; }
 .study-graph-canvas { height: 330px; margin-block: 8px; border: 1px solid var(--border); }
 .study-observer p { overflow-wrap: anywhere; }
+
+.study-workspace .study-toggle { display: flex; align-items: center; gap: 7px; }
+.study-theory-callout { border-left: 3px solid var(--violet); padding: 10px 12px; background: var(--raised); }
+.study-theory-callout p { margin-block: 4px; }

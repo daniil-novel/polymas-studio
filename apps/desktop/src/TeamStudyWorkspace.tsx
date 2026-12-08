@@ -77,6 +77,14 @@ const modes: Record<Mode, string> = {
   intervention: 'B · Управляемый прогон',
   hybrid: 'Гибридный прогон',
 };
+const theorySources: Record<string, string> = {
+  'PSY-LEAD-01': 'https://doi.org/10.1016/j.leaqua.2011.07.014',
+  'PSY-VOICE-01': 'https://doi.org/10.1016/j.infsof.2023.107267',
+  'PSY-CONTEXT-01': 'https://pubmed.ncbi.nlm.nih.gov/10783543/',
+  'PSY-GOAL-01': 'https://pubmed.ncbi.nlm.nih.gov/12237980/',
+  'PSY-ROLE-01': 'https://doi.org/10.1111/j.1467-6486.2007.00666.x',
+  'PSY-DECISION-01': 'https://doi.org/10.1037/0022-3514.48.6.1467',
+};
 const sources = { agent: 'ИИ-агент', observer: 'Наблюдатель', human: 'Человек', system: 'Studio' };
 const path = '/api/team-studies';
 const pins = {};
@@ -89,6 +97,19 @@ function measure(study: Study) {
     checks: study.records.filter((row) => row.kind === 'pilot_passed').length,
     warnings: study.warnings.length,
   };
+}
+
+function teachingMoment(row: Event | undefined) {
+  if (!row) return null;
+  if (row.source === 'human') return { title: 'Человек в цифровой команде', action: 'Сотрудник внёс вклад из назначенной организационной роли.' };
+  if (row.kind === 'brief') return { title: 'Постановка целей · Локк', action: 'В карточке зафиксированы результат, срок и критерии приёмки.' };
+  if (row.kind === 'checkpoint') return { title: 'Групповая динамика · Такмен', action: 'На контрольной точке команда сверяет решения и возражения.' };
+  if (row.kind === 'risk') return { title: 'Психологическая безопасность · Эдмондсон', action: 'Риск сформулирован отдельным сообщением перед согласованием.' };
+  if (row.kind === 'independent_draft') return { title: 'Якорение', action: 'Оценка зафиксирована без получения черновика коллеги.' };
+  if (row.kind === 'fact') return { title: 'Распределённые факты · Стассер и Тайтус', action: 'Факт из чата стал доступен следующим исполнителям.' };
+  if (row.kind === 'intervention' && row.channel === 'pilot') return { title: 'Амбидекстрическое лидерство · Розинг', action: 'У пилота появился руководитель и обновилась версия переданного контекста.' };
+  if (row.kind === 'pilot_passed') return { title: 'Внедрение инноваций', action: 'QA зафиксировал результат по одному из критериев пилота.' };
+  return null;
 }
 
 function topology(study: Study | undefined): GraphProjection {
@@ -121,6 +142,8 @@ export function TeamStudyWorkspace({ client, ready }: { client: ApiClient; ready
   const [runs, setRuns] = useState<Summary[]>([]);
   const [draft, setDraft] = useState<CaseStudy | null>(null);
   const [settings, setSettings] = useState<Settings | null>(null);
+  const [demoNotes, setDemoNotes] = useState(false);
+  const [visibleMoment, setVisibleMoment] = useState<number | null>(null);
   const [graphOpen, setGraphOpen] = useState(false);
   const [selectedMember, setSelectedMember] = useState<string | null>(null);
   const [mode, setMode] = useState<Mode>('intervention');
@@ -140,6 +163,15 @@ export function TeamStudyWorkspace({ client, ready }: { client: ApiClient; ready
   const stop = useRef(false);
   const study = current?.value;
   const graph = useMemo(() => topology(study), [study]);
+  const lastEvent = study?.records.at(-1);
+  const moment = teachingMoment(lastEvent);
+
+  useEffect(() => {
+    if (!demoNotes || !lastEvent) return;
+    const show = window.setTimeout(() => setVisibleMoment(lastEvent.id), 0);
+    const hide = window.setTimeout(() => setVisibleMoment(null), 6500);
+    return () => { window.clearTimeout(show); window.clearTimeout(hide); };
+  }, [demoNotes, lastEvent]);
 
   useEffect(() => {
     const controller = new AbortController();
@@ -360,8 +392,16 @@ export function TeamStudyWorkspace({ client, ready }: { client: ApiClient; ready
               onClick={() => void advance(false)}>Следующий ход</button>
             {automatic && <button onClick={() => { stop.current = true; }}>Остановить после хода</button>}
             <button disabled={busy} onClick={() => void create(study)}>Создать парный прогон</button>
+            <label className="study-toggle"><input type="checkbox" checked={demoNotes}
+              onChange={(event) => setDemoNotes(event.target.checked)} />Пояснения к демо</label>
           </div>
         </header>
+        {demoNotes && moment && lastEvent && visibleMoment === lastEvent.id && (
+          <section className="study-theory-callout" aria-label="Пояснение к демо" aria-live="polite">
+            <strong>{moment.title}</strong><p>{moment.action}</p>
+            <button onClick={() => showEvidence(lastEvent.id)}>E{lastEvent.id}</button>
+          </section>
+        )}
         <p role="status">{busy ? 'Выполняется запрос…' : study.observerStatus}</p>
         {study.observerStatus.startsWith('OBS-01') && <button disabled={busy} onClick={() => void selectDefaultObserver()}>
           Использовать профиль Codex по умолчанию
@@ -446,7 +486,10 @@ export function TeamStudyWorkspace({ client, ready }: { client: ApiClient; ready
                 <strong>WARNING {warning.code}</strong>
                 <h4>{warning.title}</h4>
                 <p>{warning.action}</p>
-                <details><summary>Психологическая практика</summary><p>{warning.theory}</p></details>
+                <details><summary>Психологическая практика</summary><p>{warning.theory}</p>
+                  {theorySources[warning.code] && <a href={theorySources[warning.code]}
+                    target="_blank" rel="noreferrer">Источник теории</a>}
+                </details>
                 <div className="study-actions">
                   {warning.evidence.map((id) => <button key={id} onClick={() => showEvidence(id)}>E{id}</button>)}
                 </div>

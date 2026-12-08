@@ -1,5 +1,6 @@
 import { expect, test } from '@playwright/test';
 import { readFile } from 'node:fs/promises';
+import { execFileSync } from 'node:child_process';
 
 test('managed case uses the daemon, live team chats and all three exports', async ({ page }) => {
   const token = process.env.POLYMAS_STUDY_E2E_TOKEN;
@@ -36,9 +37,17 @@ test('managed case uses the daemon, live team chats and all three exports', asyn
       page.getByRole('button', { name: label, exact: true }).click(),
     ]);
     expect(download.suggestedFilename()).toMatch(new RegExp('[.]' + suffix + '$'));
-    const bytes = await readFile(await download.path());
-    if (suffix === 'pdf') expect(bytes.subarray(0, 5).toString()).toBe('%PDF-');
-    else expect(bytes.toString('utf8')).toContain('PSY-LEAD-01');
+    const file = await download.path();
+    const bytes = await readFile(file);
+    if (suffix === 'pdf') {
+      expect(bytes.subarray(0, 5).toString()).toBe('%PDF-');
+      const report = execFileSync('pdftotext', [file, '-'], { encoding: 'utf8' });
+      expect(report).toContain('Отчёт о моделировании');
+      expect(report).toContain('PSY-LEAD-01');
+      expect(report).toContain('E5');
+    } else {
+      expect(bytes.toString('utf8')).toContain('PSY-LEAD-01');
+    }
   }
   await page.screenshot({ path: test.info().outputPath('team-report.png'), fullPage: true });
 

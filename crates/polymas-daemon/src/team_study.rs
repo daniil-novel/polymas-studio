@@ -326,6 +326,16 @@ async fn advance(
     Path(id): Path<String>,
     Json(input): Json<Revision>,
 ) -> std::result::Result<Json<Stored<Study>>, ApiError> {
+    tokio::spawn(execute_turn(state, id, input)).await.map_err(|_| {
+        Error::Runtime("Ход моделирования прерван службой".into())
+    })?
+}
+
+async fn execute_turn(
+    state: AppState,
+    id: String,
+    input: Revision,
+) -> std::result::Result<Json<Stored<Study>>, ApiError> {
     let _turn_lock = state
         .study_turn
         .try_lock()

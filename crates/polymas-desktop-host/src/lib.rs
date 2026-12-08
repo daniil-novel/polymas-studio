@@ -107,6 +107,9 @@ impl NativeConnection {
                 503,
             )
         };
+        if pathname.starts_with("/api/team-studies/") && pathname.ends_with("/next") {
+            builder = builder.timeout(Duration::from_secs(145));
+        }
         let mut response = builder.send().await.map_err(network_error)?;
         let status = response.status();
         if status.is_redirection() {
