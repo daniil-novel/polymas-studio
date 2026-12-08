@@ -151,10 +151,13 @@ test('portrait editor keeps free-form data per agent instance after reload', asy
   await expect(dialog).toHaveCount(0);
   await page.getByRole('button', { name: 'Портрет Портрет QA 2', exact: true }).click();
   await expect(dialog.getByLabel('Дополнительное описание', { exact: true })).toHaveValue('');
+  await dialog.getByRole('button', { name: 'Закрыть', exact: true }).click();
+  await expect(dialog).toHaveCount(0);
   await page.reload();
   await page.getByRole('navigation', { name: 'Основная навигация' })
     .getByRole('button', { name: /^Агенты(?:\s|$)/ }).click();
   await page.getByRole('button', { name: /^Экземпляры / }).click();
   await page.getByRole('button', { name: 'Портрет Портрет QA 1', exact: true }).click();
+  await expect(dialog.getByRole('heading', { name: 'Портрет агента · Портрет QA 1' })).toBeVisible();
   await expect(dialog.getByLabel('Дополнительное описание', { exact: true })).toHaveValue(note);
 });
