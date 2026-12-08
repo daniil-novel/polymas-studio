@@ -67,7 +67,7 @@ test('managed case uses the daemon, live team chats and all three exports', asyn
   await page.getByLabel('Сохранённые прогоны').selectOption(previous);
   await expect(page.getByRole('heading', { name: 'Итоговый отчёт' })).toBeVisible();
   await page.getByRole('button', { name: 'Создать парный прогон' }).click();
-  await expect(page.getByRole('caption', { name: 'Сравнение прогонов' })).toBeVisible();
+  await expect(page.getByRole('table', { name: 'Сравнение прогонов' })).toBeVisible();
 });
 
 test('a participant supplies a result through the scoped browser page', async ({ context, page, request }) => {
@@ -76,7 +76,7 @@ test('a participant supplies a result through the scoped browser page', async ({
   test.skip(!token || !relayKey, 'Requires the isolated browser workflow relay fixture');
   await page.goto('/#connect=' + encodeURIComponent(token ?? ''));
   await page.getByRole('button', { name: 'Сценарии команды', exact: true }).click();
-  await page.getByLabel('Формат', { exact: true }).selectOption('hybrid');
+  await page.getByRole('combobox', { name: 'Режим прогона', exact: true }).selectOption('hybrid');
   await page.getByRole('button', { name: 'Создать прогон', exact: true }).click();
   await page.getByText('Рабочие аккаунты участников').click();
   await page.getByLabel('Место в команде').selectOption('po');

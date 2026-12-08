@@ -5,7 +5,7 @@ export default defineConfig({
   testMatch: '**/team-study-live.spec.ts',
   workers: 1,
   timeout: 120_000,
-  use: { baseURL: 'http://127.0.0.1:1420', trace: 'retain-on-failure' },
+  use: { baseURL: 'http://127.0.0.1:1420', trace: 'retain-on-failure', actionTimeout: 15_000 },
   webServer: {
     command: 'npm run dev -- --port 1420',
     url: 'http://127.0.0.1:1420',

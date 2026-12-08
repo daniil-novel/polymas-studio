@@ -364,7 +364,7 @@ export function TeamStudyWorkspace({ client, ready }: { client: ApiClient; ready
               onChange={(event) => setDraft({ ...draft, source: event.target.value })} /></label>
             <label>Условия<textarea rows={3} value={draft.brief}
               onChange={(event) => setDraft({ ...draft, brief: event.target.value })} /></label>
-            <label>Формат<select value={mode} onChange={(event) => setMode(event.target.value as Mode)}>
+            <label>Режим прогона<select aria-label="Режим прогона" value={mode} onChange={(event) => setMode(event.target.value as Mode)}>
               {Object.entries(modes).map(([id, label]) => <option value={id} key={id}>{label}</option>)}
             </select></label>
             {settings && <>
@@ -446,7 +446,7 @@ export function TeamStudyWorkspace({ client, ready }: { client: ApiClient; ready
           ))}
         </details>
         {!ready && <p className="muted">Для нового хода подключите Codex в настройках исполнителя.</p>}
-        {compare && <table className="study-comparison">
+        {compare && <table className="study-comparison" aria-label="Сравнение прогонов">
           <caption>Сравнение прогонов</caption>
           <thead><tr><th>Режим</th><th>Решения с критериями</th><th>Проверки пилота</th><th>Предупреждения</th><th>Перевод</th></tr></thead>
           <tbody>{[compare, study].map((run) => {
