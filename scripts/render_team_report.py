@@ -62,6 +62,7 @@ def render(study, metrics, comparison):
     for event in study["records"]:
         if event["id"] in event_ids or event["kind"] in (
             "pilot_passed", "pilot_gap", "risk_handled", "role_filled", "check_result",
+            "warning", "intervention",
         ):
             add("E" + str(event["id"]) + " · " + event["actor"] + " · " + event["text"])
     doc.build(items)

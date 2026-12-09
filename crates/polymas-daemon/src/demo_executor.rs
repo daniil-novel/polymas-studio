@@ -48,7 +48,8 @@ fn reply(request: &CodexRequest) -> Result<Value> {
         .find_map(|line| line.strip_prefix("Ход: "))
         .unwrap_or_default();
     let csv = prompt.contains("\"kind\":\"csv\"");
-    let adjusted = prompt.contains("\"kind\":\"intervention\"");
+    let adjusted = prompt.contains("\"kind\":\"intervention\"")
+        && prompt.contains("\"channel\":\"pilot\"");
     if topic.starts_with("Выберите план CSV.") {
         let requirements = if adjusted {
             vec!["MASK_EMAIL", "OWN_ACCOUNT", "BACKGROUND_10000"]
@@ -85,8 +86,12 @@ fn reply(request: &CodexRequest) -> Result<Value> {
             "criterion":check.split('.').next().unwrap_or(check)
         }));
     }
-    if topic.starts_with("Дайте решение по предложению") || topic.starts_with("Зафиксируйте второе решение") {
-        let conservative = request.developer_instructions.as_ref()
+    if topic.starts_with("Дайте решение по предложению")
+        || topic.starts_with("Зафиксируйте второе решение")
+    {
+        let conservative = request
+            .developer_instructions
+            .as_ref()
             .is_some_and(|text| text.to_lowercase().contains("консерватив"));
         return Ok(json!({
             "message":if conservative {
@@ -103,15 +108,19 @@ fn reply(request: &CodexRequest) -> Result<Value> {
         } else {
             "В отчёте сопоставлены проверка нагрузки, поэтапный выпуск и откат. QA проверяет критерии, согласующий привязывает решение к событиям."
         }
-    } else if topic.starts_with("Передайте доступный только Support факт") {
+    } else if topic.starts_with("Передайте доступный только Support факт")
+    {
         "Support передаёт ограничение. Для выгрузок свыше 10 000 строк нужна фоновая очередь."
     } else if topic.starts_with("Объясните") {
         "Объяснение относится к событиям, указанным в карточках предупреждений. Следующий шаг — сверить проверку, владельца и ограничение."
     } else if topic.starts_with("Только теперь сопоставьте") {
         "Два независимых варианта сопоставлены по доступу, обратимости и стоимости внедрения."
-    } else if topic.starts_with("Предложите обратимый") || topic.starts_with("Подайте доработанный") {
+    } else if topic.starts_with("Предложите обратимый") || topic.starts_with("Подайте доработанный")
+    {
         "Предлагаю малую выборку, численный порог нагрузки и репетицию отката перед расширением."
-    } else if topic.starts_with("Независимо проверяйте") || topic.starts_with("Независимо проверьте доработку") {
+    } else if topic.starts_with("Независимо проверяйте")
+        || topic.starts_with("Независимо проверьте доработку")
+    {
         "План включает отдельную проверку нагрузки, наблюдение и критерий отката."
     } else {
         topic

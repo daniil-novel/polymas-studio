@@ -245,10 +245,10 @@ impl Default for StudySettings {
 
 impl StudySettings {
     pub fn validate(&self) -> Result<()> {
+        require(self.acceptance.len() <= 4000, "Критерии приёмки превышают предел")?;
         for text in [
             &self.target,
             &self.deadline,
-            &self.acceptance,
             &self.facts,
             &self.assumptions,
             &self.culture,

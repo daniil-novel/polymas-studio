@@ -62,6 +62,11 @@ jobs:
           curl -sf -H "Authorization: Bearer $POLYMAS_CONTROL_TOKEN" http://127.0.0.1:8787/api/state > /dev/null
           curl -sf http://127.0.0.1:1431/demo > /dev/null
           npx playwright test -c playwright.team-study.config.ts
+      - name: Verify the launcher with a custom test account
+        if: always() && steps.build.outcome == 'success'
+        env:
+          POLYMAS_DEMO_DAEMON: ${{ github.workspace }}/target/debug/polymas-daemon
+        run: node tests/e2e/team-demo-launch.mjs
       - uses: actions/upload-artifact@v4
         if: always()
         with:

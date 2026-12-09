@@ -13,6 +13,9 @@ test('managed case uses the daemon, live team chats and all three exports', asyn
   await page.getByLabel('Пояснения к демо').check();
   await expect(page.getByRole('region', { name: 'Пояснение к демо' })).toContainText('Постановка целей');
   await page.getByText('Состав, навыки и портреты', { exact: true }).click();
+  await expect(page.getByText('Виктор Астахов', { exact: false }).first()).toBeVisible();
+  await expect(page.getByText('Диана Корнилова', { exact: false }).first()).toBeVisible();
+  await page.screenshot({ path: test.info().outputPath('team-fictional-roster.png'), fullPage: true });
   await page.getByRole('button', { name: 'Изменить портрет TechLead', exact: true }).click();
   const member = page.getByRole('dialog', { name: 'Участник сценария · TechLead' });
   await member.getByLabel('Возраст', { exact: true }).fill('Около 45 лет');

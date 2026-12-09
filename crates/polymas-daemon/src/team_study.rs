@@ -482,16 +482,16 @@ pub(crate) fn validate_message(message: &str, criterion: &str) -> Result<()> {
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
-struct Reply {
-    message: String,
+pub(crate) struct Reply {
+    pub(crate) message: String,
     #[serde(default)]
-    confirmed: bool,
+    pub(crate) confirmed: bool,
     #[serde(default)]
-    criterion: String,
+    pub(crate) criterion: String,
     #[serde(default)]
-    requirements: Vec<String>,
+    pub(crate) requirements: Vec<String>,
     #[serde(default)]
-    context_version: Option<u32>,
+    pub(crate) context_version: Option<u32>,
 }
 
 fn parse_reply(raw: &str) -> Result<Reply> {
@@ -687,20 +687,7 @@ async fn execute_turn(
         Err(error) => return Err(error.into()),
     };
     let mut reply = reply;
-    if study.case.kind.is_csv() {
-        apply_csv_reply(study, turn, &mut reply);
-    }
-    let confirmed = reply.confirmed
-        && (!matches!(turn.kind, RecordKind::PilotPassed | RecordKind::RiskHandled)
-            || !reply.criterion.trim().is_empty());
-    let (kind, related) = event_action(study, turn.kind, confirmed);
-    if kind == RecordKind::Risk {
-        study.phase = Phase::Storming;
-    } else if study.step == 0 {
-        study.phase = Phase::Norming;
-    } else if kind == RecordKind::Proposal {
-        study.phase = Phase::Performing;
-    }
+    let (kind, related) = assess_reply(study, turn, &mut reply);
     let event_id = study.append(Record {
         id: 0,
         at: String::new(),
@@ -806,7 +793,57 @@ async fn execute_agent(
     parse_reply(&result?.output)
 }
 
+pub(crate) fn assess_reply(
+    study: &mut Study,
+    turn: &Turn,
+    reply: &mut Reply,
+) -> (RecordKind, Option<u64>) {
+    if study.case.kind.is_csv() {
+        apply_csv_reply(study, turn, reply);
+    }
+    let confirmed = reply.confirmed
+        && (!matches!(turn.kind, RecordKind::PilotPassed | RecordKind::RiskHandled)
+            || !reply.criterion.trim().is_empty());
+    event_action(study, turn.kind, confirmed)
+}
+
 pub(crate) fn apply_member_event(study: &mut Study, seat: &str, kind: RecordKind, event_id: u64) {
+    if kind == RecordKind::Risk {
+        study.phase = Phase::Storming;
+    } else if (seat == "po" && study.phase == Phase::Forming)
+        || (kind == RecordKind::RiskHandled && open_risk(study).is_none())
+    {
+        study.phase = Phase::Norming;
+    } else if kind == RecordKind::Proposal && open_risk(study).is_none() {
+        study.phase = Phase::Performing;
+    }
+    if kind == RecordKind::Proposal && study.settings.acceptance.trim().is_empty()
+        && !study.records.iter().any(|row| row.kind == RecordKind::GoalGap)
+    {
+        let mut missing = system(
+            "product",
+            RecordKind::GoalGap,
+            "Команда начала работу без согласованного критерия приёмки.",
+        );
+        missing.related = Some(event_id);
+        study.append(missing);
+    }
+    if study.case.kind.is_csv() && kind == RecordKind::Approved {
+        let missing: Vec<_> = CSV_REQUIREMENTS.iter()
+            .filter(|code| !study.csv_requirements.iter().any(|entry| entry.as_str() == **code))
+            .copied()
+            .collect();
+        if !missing.is_empty() {
+            let mut gap = system(
+                "platform",
+                RecordKind::DecisionGap,
+                &format!("В согласованном плане отсутствуют критерии {}.", missing.join(", ")),
+            );
+            gap.related = Some(event_id);
+            gap.criterion = missing.join(", ");
+            study.append(gap);
+        }
+    }
     if study.case.kind.is_csv() && kind == RecordKind::Proposal && seat == "d1" {
         if let Some(member) = study.members.iter_mut().find(|member| member.id == "d1") {
             member.availability.available = false;

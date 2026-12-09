@@ -439,7 +439,8 @@ export function TeamStudyWorkspace({ client, ready }: { client: ApiClient; ready
               </select></label>
               <details><summary>Цель, критерии, факты и культура</summary>
                 <div className="study-fields">{editableSettings.map(({ id, label }) => (
-                  <label key={id}>{label}<textarea value={settings[id]} rows={2} maxLength={1500} required
+                  <label key={id}>{label}<textarea value={settings[id]} rows={2} maxLength={1500}
+                    required={id !== 'acceptance'}
                     onChange={(event) => setSettings({ ...settings, [id]: event.target.value })} /></label>
                 ))}</div>
               </details>

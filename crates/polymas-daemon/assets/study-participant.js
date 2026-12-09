@@ -19,6 +19,7 @@ async function refresh() {
     byId('case').textContent = data.case.title + '\n' + data.case.brief;
     byId('task').textContent = data.waiting?.topic ?? 'Ожидание нового задания';
     byId('review').hidden = !['rejected', 'approved', 'qa_confirmed', 'risk_handled', 'pilot_passed'].includes(data.waiting?.mode);
+    byId('csv-choices').hidden = !data.waiting?.csvDecision;
     byId('submit-task').hidden = !data.waiting;
     byId('export').href = path + '/export';
     byId('export').hidden = false;
@@ -52,6 +53,7 @@ form.addEventListener('submit', async (event) => {
       body: JSON.stringify({
         revision, text: data.get('text'), respond: event.submitter?.value === 'respond',
         confirmed: data.get('confirm') === 'on', criterion: data.get('criterion'),
+        requirements: byId('csv-choices').hidden ? [] : data.getAll('requirement'),
       }),
     });
     if (!response.ok) throw new Error('Сообщение не отправлено. Проверьте актуальную версию чата.');

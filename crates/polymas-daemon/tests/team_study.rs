@@ -404,7 +404,6 @@ async fn case_catalogue_offers_a_csv_exercise_with_its_own_constraints() {
     );
 }
 
-
 #[test]
 fn mock_login_must_be_local_and_explicit() {
     use polymas_daemon::study_participants::Relay;

@@ -289,11 +289,24 @@ async function launch(input, profile) {
       POLYMAS_PARTICIPANT_RELAY_KEY: relayKey,
     };
     const binary = process.env.POLYMAS_DEMO_DAEMON;
-    const daemon = binary
-      ? start(resolve(binary), serviceArgs, env)
-      : start('cargo', ['run', '--quiet', '-p', 'polymas-daemon', '--', ...serviceArgs], env);
+    if (!binary) {
+      const build = start('cargo', ['build', '--quiet', '-p', 'polymas-daemon', '--bin', 'polymas-daemon']);
+      const status = await new Promise((resolveExit) => build.once('close', resolveExit));
+      if (status !== 0) throw new Error('Сборка службы завершилась ошибкой');
+    }
+    const executable = binary ? resolve(binary) : join(
+      repo, 'target', 'debug', process.platform === 'win32' ? 'polymas-daemon.exe' : 'polymas-daemon',
+    );
+    const daemon = start(executable, serviceArgs, env);
     await waitReady(daemon, control);
-    start(process.execPath, [join(repo, 'node_modules', 'vite', 'bin', 'vite.js'), '--host', HOST, '--port', String(APP_PORT), '--strictPort']);
+    const frontend = start(process.execPath, [join(repo, 'node_modules', 'vite', 'bin', 'vite.js'), '--host', HOST, '--port', String(APP_PORT), '--strictPort']);
+    frontend.once('exit', (status) => {
+      if (status && !frontend.killed) {
+        process.stderr.write('Учебный интерфейс завершился при запуске. Проверьте порт ' + APP_PORT + '\n');
+        stop();
+        process.exitCode = 1;
+      }
+    });
     const setup = await daemonRequest('/api/team-studies', control);
     const study = await daemonRequest('/api/team-studies', control, {
       case: setup.case, settings: setup.settings, mode: 'hybrid',

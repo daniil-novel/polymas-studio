@@ -190,7 +190,8 @@ async fn bind(
             bindings.insert(key, member.id.clone());
             if let Some(name) = &input.display_name {
                 require(
-                    !name.trim().is_empty() && name.chars().count() <= 120
+                    !name.trim().is_empty()
+                        && name.chars().count() <= 120
                         && !name.chars().any(char::is_control),
                     "Введите отображаемое имя до 120 символов",
                 )?;
@@ -275,7 +276,8 @@ async fn view(
             "role":member.role,"grade":member.grade,
             "team":saved.value.channels.get(&member.channel)},
         "records":records,
-        "waiting":turn.map(|turn| json!({"topic":turn.topic,"mode":turn.kind})),
+        "waiting":turn.map(|turn| json!({"topic":turn.topic,"mode":turn.kind,
+            "csvDecision":saved.value.case.kind.is_csv() && turn.kind == RecordKind::Approved})),
         "completed":saved.value.completed,
     })))
 }
@@ -290,6 +292,8 @@ struct Message {
     confirmed: bool,
     #[serde(default)]
     criterion: String,
+    #[serde(default)]
+    requirements: Vec<String>,
 }
 
 async fn message(
@@ -305,16 +309,22 @@ async fn message(
     )?;
     team_study::validate_message(&input.text, &input.criterion)?;
     let member = saved.value.member(&member_id)?.clone();
-    let action = if input.respond {
+    let mut reply = team_study::Reply {
+        message: input.text,
+        confirmed: input.confirmed,
+        criterion: input.criterion,
+        requirements: input.requirements,
+        context_version: None,
+    };
+    let (kind, related) = if input.respond {
         let turn = team_study::turn_for(&saved.value, &member_id)
             .ok_or_else(|| Error::Conflict("Для вашей роли нет ожидающего задания".into()))?;
         saved.value.waiting_for = None;
         saved.value.step += 1;
-        turn.kind
+        team_study::assess_reply(&mut saved.value, turn, &mut reply)
     } else {
-        RecordKind::Message
+        (RecordKind::Message, None)
     };
-    let (kind, related) = team_study::event_action(&saved.value, action, input.confirmed);
     let event_id = saved.value.append(Record {
         id: 0,
         at: String::new(),
@@ -322,11 +332,13 @@ async fn message(
         actor: member.participant_name.unwrap_or(member.name),
         source: Source::Human,
         kind,
-        text: input.text,
+        text: reply.message,
         related,
-        criterion: input.criterion,
+        criterion: reply.criterion,
     });
-    team_study::apply_member_event(&mut saved.value, &member_id, kind, event_id);
+    if input.respond {
+        team_study::apply_member_event(&mut saved.value, &member_id, kind, event_id);
+    }
     let changed = team_study::refresh_warnings(&mut saved.value);
     saved.value.review_pending |= changed;
     let mut engine = state.engine.lock().await;
