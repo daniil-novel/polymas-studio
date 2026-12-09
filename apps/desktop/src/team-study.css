@@ -51,3 +51,8 @@
 .study-roster th, .study-roster td { text-align: left; padding: 5px 8px; }
 .study-member-fields { display: grid; gap: 8px; }
 .study-member-fields label { display: inline-flex; gap: 6px; margin-right: 10px; align-items: center; }
+
+.study-roster th small { display: block; font-weight: normal; }
+.study-availability { display: flex; flex-wrap: wrap; gap: 12px; margin-block: 12px; }
+.study-availability label { display: flex; flex-direction: column; }
+.study-decision ul { margin-block: 5px; }

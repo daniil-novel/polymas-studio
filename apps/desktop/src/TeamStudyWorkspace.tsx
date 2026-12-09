@@ -32,7 +32,18 @@ const editableSettings: { id: Exclude<keyof Settings, 'collaboration'>; label: s
   { id: 'support', label: 'Выбор подзадач и поддержка' },
 ];
 type Mode = 'baseline' | 'intervention' | 'hybrid';
-interface CaseStudy { title: string; source: string; brief: string }
+type CaseKind = 'cloudflare' | 'csv';
+interface CaseStudy { kind?: CaseKind; title: string; source: string; brief: string }
+interface CasePreset { case: CaseStudy; settings: Settings }
+interface PilotPlan {
+  lead: string;
+  engineer: string;
+  analyst: string;
+  qa: string;
+  reason: string;
+  evidence: number[];
+  requiredSkills: string[];
+}
 interface Summary { id: string; name: string; mode: Mode; completed: boolean; step: number }
 interface Event {
   id: number;
@@ -71,8 +82,21 @@ interface Study {
   phase: Phase;
   contextVersion: number;
   pairId?: string | null;
+  pilot?: PilotPlan | null;
+  recommendation?: PilotPlan | null;
+  reviewPending?: boolean;
+  pendingCheck?: number | null;
+  csvRequirements?: string[];
 }
-interface Overview { case: CaseStudy; runs: Summary[]; participantEnabled: boolean; settings: Settings; teamRoles: string[] }
+interface Overview {
+  case: CaseStudy;
+  runs: Summary[];
+  participantEnabled: boolean;
+  demoExecutor?: boolean;
+  settings: Settings;
+  teamRoles: string[];
+  presets: Record<CaseKind, CasePreset>;
+}
 const modes: Record<Mode, string> = {
   baseline: 'A · Штатное согласование',
   intervention: 'B · Управляемый прогон',
@@ -90,13 +114,30 @@ const sources = { agent: 'ИИ-агент', observer: 'Наблюдатель', 
 const path = '/api/team-studies';
 const pins = {};
 
+function participantLabel(member: StudyMember) {
+  return member.participantName || member.portrait.fields.displayName || member.name;
+}
+
+function membership(study: Study, id: string) {
+  const seat = study.members.find((member) => member.id === id);
+  return seat ? participantLabel(seat) + (participantLabel(seat) === seat.name ? '' : ' · ' + seat.name) : id;
+}
+
+function resolutionTime(records: Event[]) {
+  const resolved = records.find((row) => row.kind === 'risk_handled');
+  const risk = records.find((row) => row.id === resolved?.related && row.kind === 'risk');
+  if (!risk || !resolved) return '—';
+  return Math.max(0, Math.round((Date.parse(resolved.at) - Date.parse(risk.at)) / 1000)) + ' с';
+}
+
 function measure(study: Study) {
   const decisions = study.records.filter((row) => row.kind === 'approved' || row.kind === 'rejected');
   return {
     decisions: decisions.length,
     reasoned: decisions.filter((row) => row.criterion.trim()).length,
     checks: study.records.filter((row) => row.kind === 'pilot_passed').length,
-    warnings: study.warnings.length,
+    requirements: study.case.kind === 'csv' ? (study.csvRequirements?.length ?? 0) + ' / 3' : '—',
+    riskTime: resolutionTime(study.records),
   };
 }
 
@@ -105,6 +146,9 @@ function teachingMoment(row: Event | undefined) {
   if (row.source === 'human') return { title: 'Человек в цифровой команде', action: 'Сотрудник внёс вклад из назначенной организационной роли.' };
   if (row.kind === 'brief') return { title: 'Постановка целей · Локк', action: 'В карточке зафиксированы результат, срок и критерии приёмки.' };
   if (row.kind === 'checkpoint') return { title: 'Групповая динамика · Такмен', action: 'На контрольной точке команда сверяет решения и возражения.' };
+  if (row.kind === 'role_filled') return { title: 'Командная роль и навык · Белбин', action: 'Состав обновлён по требованиям задачи и доступности участников.' };
+  if (row.kind === 'context_acknowledged') return { title: 'Общая ментальная модель', action: 'Исполнитель подтвердил действующую версию задания.' };
+  if (row.kind === 'risk_handled') return { title: 'Психологическая безопасность · Эдмондсон', action: 'QA вернулся к блокирующему возражению и зафиксировал результат.' };
   if (row.kind === 'risk') return { title: 'Психологическая безопасность · Эдмондсон', action: 'Риск сформулирован отдельным сообщением перед согласованием.' };
   if (row.kind === 'independent_draft') return { title: 'Якорение', action: 'Оценка зафиксирована без получения черновика коллеги.' };
   if (row.kind === 'fact') return { title: 'Распределённые факты · Стассер и Тайтус', action: 'Факт из чата стал доступен следующим исполнителям.' };
@@ -120,7 +164,7 @@ function topology(study: Study | undefined): GraphProjection {
   return {
     nodes: study.members.map((member) => ({
       id: member.id,
-      label: member.name,
+      label: participantLabel(member),
       kind: 'agent' as const,
       group: member.channel,
       state: member.id === 'lead' && leadershipWarning ? 'failed' : study.waitingFor === member.id
@@ -131,7 +175,8 @@ function topology(study: Study | undefined): GraphProjection {
     edges: study.members.filter((member) => member.id !== 'po' && member.id !== 'lead')
       .map((member) => ({
         id: 'reports-' + member.id,
-        from: member.channel === 'pilot' && member.id !== 'd6' ? 'd6' : 'lead',
+        from: member.channel === 'pilot' && member.id !== (study.pilot?.lead ?? 'd6')
+          ? (study.pilot?.lead ?? 'd6') : 'lead',
         to: member.id,
       }))
       .concat({ id: 'decision-path', from: 'po', to: 'lead' }),
@@ -143,6 +188,7 @@ export function TeamStudyWorkspace({ client, ready }: { client: ApiClient; ready
   const [runs, setRuns] = useState<Summary[]>([]);
   const [draft, setDraft] = useState<CaseStudy | null>(null);
   const [settings, setSettings] = useState<Settings | null>(null);
+  const [presets, setPresets] = useState<Overview['presets'] | null>(null);
   const [demoNotes, setDemoNotes] = useState(false);
   const [visibleMoment, setVisibleMoment] = useState<number | null>(null);
   const [graphOpen, setGraphOpen] = useState(false);
@@ -157,10 +203,12 @@ export function TeamStudyWorkspace({ client, ready }: { client: ApiClient; ready
   const [automatic, setAutomatic] = useState(false);
   const [reason, setReason] = useState('');
   const [checkText, setCheckText] = useState('');
+  const [demoExecutor, setDemoExecutor] = useState(false);
   const [participantEnabled, setParticipantEnabled] = useState(false);
   const [memberId, setMemberId] = useState('d4');
   const [subject, setSubject] = useState('');
   const [grade, setGrade] = useState('Middle');
+  const [participantName, setParticipantName] = useState('');
   const [participantUrl, setParticipantUrl] = useState('');
   const [eventId, setEventId] = useState<number | null>(null);
   const stop = useRef(false);
@@ -182,9 +230,11 @@ export function TeamStudyWorkspace({ client, ready }: { client: ApiClient; ready
       if (controller.signal.aborted) return;
       setDraft(value.case);
       setSettings(value.settings);
+      setPresets(value.presets);
       setTeamRoles(value.teamRoles);
       setRuns(value.runs);
       setParticipantEnabled(value.participantEnabled);
+      setDemoExecutor(!!value.demoExecutor);
     }).catch((failure: unknown) => {
       if (!controller.signal.aborted) {
         setError(failure instanceof Error ? failure.message : 'Список прогонов недоступен');
@@ -265,11 +315,13 @@ export function TeamStudyWorkspace({ client, ready }: { client: ApiClient; ready
       try {
         do {
           const previous = next.value.step;
+          const observing = next.value.reviewPending;
           next = await client.request<Stored<Study>>(path + '/' + next.value.id + '/next', {
             revision: next.revision,
           });
           setCurrent(next);
-          if (next.value.step === previous) break;
+          if (next.value.step === previous
+            && (!observing || next.value.reviewPending || next.value.waitingFor)) break;
         } while (runAll && !stop.current && !next.value.completed && !next.value.paused);
         await refreshList();
       } finally {
@@ -283,10 +335,12 @@ export function TeamStudyWorkspace({ client, ready }: { client: ApiClient; ready
     await action(async () => {
       const result = await client.request<Stored<Study> & { url: string }>(
         path + '/' + study.id + '/participants',
-        { revision: current.revision, memberId, subject: remove ? null : subject.trim(), grade },
+        { revision: current.revision, memberId, subject: remove ? null : subject.trim(),
+          grade, displayName: participantName.trim() || undefined },
       );
       setCurrent(result);
       setSubject('');
+      setParticipantName('');
       setParticipantUrl(result.url);
     });
   }
@@ -313,7 +367,8 @@ export function TeamStudyWorkspace({ client, ready }: { client: ApiClient; ready
     if (!current || !study) return;
     await action(async () => {
       setCurrent(await client.request<Stored<Study>>(path + '/' + study.id + '/review', {
-        revision: current.revision, request: checkText,
+        revision: current.revision,
+        request: study.records.find((row) => row.id === study.pendingCheck)?.text ?? checkText,
       }));
       setCheckText('');
     });
@@ -358,6 +413,16 @@ export function TeamStudyWorkspace({ client, ready }: { client: ApiClient; ready
         <details open={!study}>
           <summary>Кейс и параметры запуска</summary>
           {draft && <form onSubmit={(event) => { event.preventDefault(); void create(); }}>
+            {presets && <label>Шаблон кейса
+              <select aria-label="Шаблон кейса" value={draft.kind ?? 'cloudflare'} onChange={(event) => {
+                const preset = presets[event.target.value as CaseKind];
+                setDraft(preset.case);
+                setSettings(preset.settings);
+              }}>
+                <option value="cloudflare">Cloudflare · безопасный выпуск</option>
+                <option value="csv">Выгрузка обращений в CSV</option>
+              </select>
+            </label>}
             <label>Название кейса<input value={draft.title}
               onChange={(event) => setDraft({ ...draft, title: event.target.value })} /></label>
             <label>Источник<input type="url" value={draft.source}
@@ -393,6 +458,7 @@ export function TeamStudyWorkspace({ client, ready }: { client: ApiClient; ready
         <header className="study-toolbar">
           <div>
             <h2>{study.case.title}</h2>
+            {demoExecutor && <p>Учебный симулятор · без подписки Codex</p>}
             <a href={study.case.source} target="_blank" rel="noreferrer">Источник кейса</a>
             <p>{modes[study.mode]} · {study.members.length} участников · {study.completed ? 'Завершён' : 'Ход ' + study.step}</p>
             <p>{formats[study.settings.collaboration]} · {phases[study.phase]} · Контекст v{study.contextVersion}</p>
@@ -421,11 +487,13 @@ export function TeamStudyWorkspace({ client, ready }: { client: ApiClient; ready
         <details className="study-roster">
           <summary>Состав, навыки и портреты</summary>
           <table>
-            <thead><tr><th>Участник</th><th>Подкоманда</th><th>Командные роли</th><th>Навыки</th><th>Портрет</th></tr></thead>
+            <thead><tr><th>Участник</th><th>Подкоманда</th><th>Командные роли</th><th>Навыки</th><th>Загрузка</th><th>Портрет</th></tr></thead>
             <tbody>{study.members.map((member) => <tr key={member.id}>
-              <th>{member.name}</th><td>{study.channels[member.channel]}</td>
+              <th>{participantLabel(member)}<small>{member.name}{member.portrait.fields.age && ' · ' + member.portrait.fields.age + ' лет'}</small></th>
+              <td>{study.channels[member.channel]}</td>
               <td>{member.teamRoles.join(', ')}</td><td>{member.skills.join(', ')}</td>
-              <td><button type="button" disabled={busy || study.step !== 0 || !!study.waitingFor}
+              <td>{member.availability.available ? member.availability.load + ' / ' + member.availability.capacity : 'Недоступен'}</td>
+              <td><button type="button" disabled={busy || (study.step !== 0 && !study.paused) || !!study.waitingFor}
                 aria-label={'Изменить портрет ' + member.name} onClick={() => setEditMember(member)}>
                 v{member.portrait.version} · Изменить
               </button></td>
@@ -433,7 +501,7 @@ export function TeamStudyWorkspace({ client, ready }: { client: ApiClient; ready
           </table>
         </details>
         {editMember && <StudyMemberEditor key={editMember.id} member={editMember} roles={teamRoles}
-          onClose={() => setEditMember(null)} onSave={saveMember} />}
+          profileLocked={study.step !== 0} onClose={() => setEditMember(null)} onSave={saveMember} />}
         <details className="study-graph" open={graphOpen} onToggle={(event) => setGraphOpen(event.currentTarget.open)}>
           <summary>Граф состава и согласования</summary>
           {graphOpen && <div className="study-graph-canvas">
@@ -441,19 +509,20 @@ export function TeamStudyWorkspace({ client, ready }: { client: ApiClient; ready
               onSelect={setSelectedMember} query="" groupLabels={study.channels} scopeKey={study.id} />
           </div>}
           {selectedMember && study.members.filter((member) => member.id === selectedMember).map((member) => (
-            <p key={member.id}>{member.name} · {member.grade} · {study.channels[member.channel]}
+            <p key={member.id}>{membership(study, member.id)} · {member.grade} · {study.channels[member.channel]}
               {member.teamRoles?.length > 0 && ' · ' + member.teamRoles.join(', ')}</p>
           ))}
         </details>
         {!ready && <p className="muted">Для нового хода подключите Codex в настройках исполнителя.</p>}
         {compare && <table className="study-comparison" aria-label="Сравнение прогонов">
           <caption>Сравнение прогонов</caption>
-          <thead><tr><th>Режим</th><th>Решения с критериями</th><th>Проверки пилота</th><th>Предупреждения</th><th>Перевод</th></tr></thead>
+          <thead><tr><th>Режим</th><th>Решения с критериями</th><th>Проверки пилота</th><th>Учтено условий</th>
+            <th>Время до закрытия риска</th><th>Ходы</th><th>Перевод</th></tr></thead>
           <tbody>{[compare, study].map((run) => {
             const metrics = measure(run);
             return <tr key={run.id}>
               <td>{modes[run.mode]}</td><td>{metrics.reasoned} / {metrics.decisions}</td>
-              <td>{metrics.checks} / 3</td><td>{metrics.warnings}</td>
+              <td>{metrics.checks} / 3</td><td>{metrics.requirements}</td><td>{metrics.riskTime}</td><td>{run.step}</td>
               <td>{run.transferred ? 'Применён' : 'Обычный состав'}</td>
             </tr>;
           })}</tbody>
@@ -464,13 +533,15 @@ export function TeamStudyWorkspace({ client, ready }: { client: ApiClient; ready
             event.preventDefault();
             void bindParticipant();
           }}>
-            <label>Место в команде<select value={memberId} onChange={(event) => setMemberId(event.target.value)}>
+            <label>Место в команде<select aria-label="Место в команде" value={memberId} onChange={(event) => setMemberId(event.target.value)}>
               {study.members.map((member) => <option key={member.id} value={member.id}>
                 {member.name} · {member.grade}{member.source === 'human' ? ' · Человек' : ''}
               </option>)}
             </select></label>
             <label>Идентификатор OIDC (sub)<input value={subject} onChange={(event) => setSubject(event.target.value)}
               autoComplete="off" maxLength={255} required /></label>
+            <label>Имя сотрудника<input value={participantName}
+              onChange={(event) => setParticipantName(event.target.value)} maxLength={120} /></label>
             <label>Грейд<input value={grade} onChange={(event) => setGrade(event.target.value)} maxLength={80} required /></label>
             <div className="study-actions">
               <button type="submit" disabled={busy || study.completed || !subject.trim()}>Назначить сотрудника</button>
@@ -488,7 +559,7 @@ export function TeamStudyWorkspace({ client, ready }: { client: ApiClient; ready
               <section key={channel} aria-label={title} className="study-chat">
                 <header><h3>{title}</h3>
                   <p>{study.members.filter((member) => member.channel === channel)
-                    .map((member) => member.name + (member.grade === 'Lead' ? ' · Lead' : '')).join(', ')}</p>
+                    .map((member) => membership(study, member.id) + (member.grade === 'Lead' ? ' · Lead' : '')).join(', ')}</p>
                 </header>
                 <ol aria-label={'Сообщения · ' + title}>
                   {study.records.filter((row) => row.channel === channel).map((row) => (
@@ -506,7 +577,8 @@ export function TeamStudyWorkspace({ client, ready }: { client: ApiClient; ready
           </div>
           <aside className="study-observer" aria-label="Предупреждения наблюдателя">
             <h3>Наблюдатель</h3>
-            {study.records.filter((row) => row.source === 'observer' && row.kind === 'checkpoint').map((row) => (
+            {study.records.filter((row) => row.source === 'observer'
+              && ['checkpoint', 'observation'].includes(row.kind)).map((row) => (
               <details key={row.id}><summary>Объяснение ИИ · E{row.id}</summary><p>{row.text}</p></details>
             ))}
             {study.warnings.map((warning) => (
@@ -525,14 +597,25 @@ export function TeamStudyWorkspace({ client, ready }: { client: ApiClient; ready
             ))}
             {study.paused && <div className="study-decision">
               <h4>Новый состав пилота</h4>
-              <p>Developer 4 → группа «Пилот» · ведущий Developer 6 · проверка QA Auto 1</p>
-              <button className="primary" disabled={busy} onClick={() => void decide(true)}>Применить в прогоне</button>
+              {study.recommendation ? <>
+                <ul>
+                  <li>Руководитель · {membership(study, study.recommendation.lead)}</li>
+                  <li>Исполнитель · {membership(study, study.recommendation.engineer)}</li>
+                  <li>Анализ · {membership(study, study.recommendation.analyst)}</li>
+                  <li>Проверка · {membership(study, study.recommendation.qa)}</li>
+                </ul>
+                <p>Требуемые навыки · {study.recommendation.requiredSkills.join(', ')}</p>
+              </> : <p>Нужен доступный состав с требуемыми навыками и полномочиями.</p>}
+              <button className="primary" disabled={busy || !!study.pendingCheck || !study.recommendation}
+                onClick={() => void decide(true)}>Применить в прогоне</button>
               <label>Что проверить<textarea rows={2} value={checkText}
                 onChange={(event) => setCheckText(event.target.value)} /></label>
-              <button disabled={busy || !checkText.trim()} onClick={() => void requestCheck()}>Попросить проверку</button>
+              <button disabled={busy || (!study.pendingCheck && !checkText.trim())} onClick={() => void requestCheck()}>
+                {study.pendingCheck ? 'Повторить проверку' : 'Попросить проверку'}
+              </button>
               <label>Причина продолжения штатно<textarea rows={2} value={reason}
                 onChange={(event) => setReason(event.target.value)} /></label>
-              <button disabled={busy || !reason.trim()} onClick={() => void decide(false)}>Отклонить с причиной</button>
+              <button disabled={busy || !!study.pendingCheck || !reason.trim()} onClick={() => void decide(false)}>Отклонить с причиной</button>
             </div>}
           </aside>
         </div>

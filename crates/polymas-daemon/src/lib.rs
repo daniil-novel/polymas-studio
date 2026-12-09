@@ -43,6 +43,7 @@ use tokio::sync::Mutex;
 pub struct AppState {
     pub engine: Arc<Mutex<Engine>>,
     study_turn: Arc<Mutex<()>>,
+    pub study_demo: bool,
     participant_relay: Option<Arc<study_participants::Relay>>,
     pub active: Arc<Mutex<std::collections::BTreeMap<String, tokio::sync::watch::Sender<bool>>>>,
     pub runtime_options: Arc<tokio::sync::RwLock<Option<runtime::RuntimeOptions>>>,
@@ -64,6 +65,7 @@ impl AppState {
         Ok(Self {
             engine: Arc::new(Mutex::new(engine)),
             study_turn: Arc::new(Mutex::new(())),
+            study_demo: false,
             participant_relay: None,
             active: Arc::new(Mutex::new(Default::default())),
             runtime_options: Arc::new(tokio::sync::RwLock::new(None)),

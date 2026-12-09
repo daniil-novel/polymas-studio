@@ -180,9 +180,10 @@ pub fn warnings(records: &[Record]) -> Vec<Warning> {
     ] {
         if let Some(entry) = records.iter().rev().find(|entry| {
             entry.kind == kind
-                && !(kind == RecordKind::RoleGap && records.iter().any(|change| {
-                    change.kind == RecordKind::RoleFilled && change.related == Some(entry.id)
-                }))
+                && !(kind == RecordKind::RoleGap
+                    && records.iter().any(|change| {
+                        change.kind == RecordKind::RoleFilled && change.related == Some(entry.id)
+                    }))
         }) {
             found.push(Warning {
                 code: code.into(),
@@ -334,7 +335,8 @@ impl CaseStudy {
             source: "https://www.rfc-editor.org/rfc/rfc4180".into(),
             brief: "Учебный кейс. Спроектируйте выгрузку обращений в CSV для службы поддержки. \
                     После первого предложения Developer 1 выбывает, QA сообщает о риске доступа. \
-                    По завершении прогона проверьте три вымышленных набора данных.".into(),
+                    По завершении прогона проверьте три вымышленных набора данных."
+                .into(),
         }
     }
 }
@@ -379,7 +381,9 @@ impl Default for Availability {
 impl Availability {
     pub fn validate(&self) -> Result<()> {
         require(
-            self.capacity > 0 && self.capacity <= 20 && self.load <= self.capacity
+            self.capacity > 0
+                && self.capacity <= 20
+                && self.load <= self.capacity
                 && self.pilot_openness <= 4,
             "Введите допустимую загрузку, лимит от 1 до 20 и открытость от 0 до 4",
         )
@@ -401,7 +405,6 @@ pub struct PilotPlan {
     pub evidence: Vec<u64>,
     pub required_skills: Vec<String>,
 }
-
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -605,7 +608,10 @@ impl Study {
                     && member.availability.has_slot()
                     && !exclude.contains(&member.id.as_str())
                     && (!for_lead || member.availability.can_lead)
-                    && member.skills.iter().any(|entry| entry.eq_ignore_ascii_case(skill))
+                    && member
+                        .skills
+                        .iter()
+                        .any(|entry| entry.eq_ignore_ascii_case(skill))
             })
             .min_by_key(|member| {
                 let openness = if for_lead {
@@ -623,24 +629,48 @@ impl Study {
 
     fn case_skills(&self) -> [&'static str; 4] {
         if self.case.kind.is_csv() {
-            ["Анализ выгрузки", "Выгрузка CSV", "Проверка доступа", "Руководство выгрузкой"]
+            [
+                "Анализ выгрузки",
+                "Выгрузка CSV",
+                "Проверка доступа",
+                "Руководство выгрузкой",
+            ]
         } else {
-            ["Сверка фактов", "Ограниченный пилот", "Проверка нагрузки", "Руководство пилотом"]
+            [
+                "Сверка фактов",
+                "Ограниченный пилот",
+                "Проверка нагрузки",
+                "Руководство пилотом",
+            ]
         }
     }
 
     pub fn best_replacement(&self, unavailable: &str) -> Option<&Member> {
         let [_, implement, _, _] = self.case_skills();
-        self.pick("Developer", implement, "Генератор идей", &[unavailable], false)
+        self.pick(
+            "Developer",
+            implement,
+            "Генератор идей",
+            &[unavailable],
+            false,
+        )
     }
 
     pub fn independent_reviewer(&self) -> Option<&Member> {
         let [_, _, verification, _] = self.case_skills();
-        let occupied_by_people: Vec<_> = self.members.iter()
+        let occupied_by_people: Vec<_> = self
+            .members
+            .iter()
             .filter(|member| member.source == Source::Human)
             .map(|member| member.id.as_str())
             .collect();
-        self.pick("QA Auto", verification, "Оценщик", &occupied_by_people, false)
+        self.pick(
+            "QA Auto",
+            verification,
+            "Оценщик",
+            &occupied_by_people,
+            false,
+        )
     }
 
     pub fn suggest_pilot(&self) -> Option<PilotPlan> {
@@ -656,10 +686,14 @@ impl Study {
             self.best_replacement("d1")?
         } else {
             self.members.iter().find(|member| {
-                Some(member.name.as_str()) == warning.affected.as_deref()
+                (Some(member.name.as_str()) == warning.affected.as_deref()
+                    || member.participant_name.as_deref() == warning.affected.as_deref())
                     && member.role == "Developer"
                     && member.availability.has_slot()
-                    && member.skills.iter().any(|skill| skill.eq_ignore_ascii_case(implement))
+                    && member
+                        .skills
+                        .iter()
+                        .any(|skill| skill.eq_ignore_ascii_case(implement))
             })?
         };
         let lead = self.pick(
@@ -685,15 +719,19 @@ impl Study {
     }
 
     pub fn start_flash(&mut self) {
-        if self.settings.collaboration != Collaboration::Flash || self.channels.contains_key("flash") {
+        if self.settings.collaboration != Collaboration::Flash
+            || self.channels.contains_key("flash")
+        {
             return;
         }
         let [analysis, implement, verification, _] = self.case_skills();
-        let Some(analyst) = self.pick("Analyst", analysis, "Исследователь ресурсов", &[], false) else {
+        let Some(analyst) = self.pick("Analyst", analysis, "Исследователь ресурсов", &[], false)
+        else {
             self.missing_role(analysis);
             return;
         };
-        let Some(engineer) = self.pick("Developer", implement, "Генератор идей", &[], false) else {
+        let Some(engineer) = self.pick("Developer", implement, "Генератор идей", &[], false)
+        else {
             self.missing_role(implement);
             return;
         };
@@ -702,10 +740,12 @@ impl Study {
             return;
         };
         let ids = [analyst.id.clone(), engineer.id.clone(), qa.id.clone()];
-        self.channels.insert("flash".into(), "Временная группа".into());
+        self.channels
+            .insert("flash".into(), "Временная группа".into());
         for actor in &mut self.members {
             if ids.contains(&actor.id) {
-                self.flash_origins.insert(actor.id.clone(), actor.channel.clone());
+                self.flash_origins
+                    .insert(actor.id.clone(), actor.channel.clone());
                 actor.channel = "flash".into();
             }
         }
@@ -766,7 +806,9 @@ impl Study {
                 .iter()
                 .filter(|row| row.kind == RecordKind::RiskHandled)
                 .count(),
-            risk_resolution_seconds: self.records.iter()
+            risk_resolution_seconds: self
+                .records
+                .iter()
                 .find(|row| row.kind == RecordKind::RiskHandled)
                 .and_then(|resolved| {
                     let risk = self.records.iter().find(|row| {
@@ -787,7 +829,9 @@ impl Study {
             "Перевод доступен после подтверждённого предупреждения",
         )?;
         let plan = self.suggest_pilot().ok_or_else(|| {
-            Error::Conflict("Для вмешательства нужен доступный состав с нужными навыками и полномочиями".into())
+            Error::Conflict(
+                "Для вмешательства нужен доступный состав с нужными навыками и полномочиями".into(),
+            )
         })?;
         let engineer = self.member(&plan.engineer)?.name.clone();
         let lead = self.member(&plan.lead)?.name.clone();
@@ -819,7 +863,10 @@ impl Study {
             criterion: plan.reason.clone(),
         });
         if self.case.kind.is_csv() {
-            let replaced = self.records.iter().rev()
+            let replaced = self
+                .records
+                .iter()
+                .rev()
                 .find(|row| row.kind == RecordKind::RoleGap)
                 .map(|row| row.id);
             self.append(Record {
@@ -838,7 +885,6 @@ impl Study {
         self.pilot = Some(plan);
         Ok(())
     }
-
 }
 
 fn roles_for(seat: &str) -> &'static [&'static str] {
@@ -871,7 +917,11 @@ fn training_portrait(seat: &str) -> AgentPortrait {
 fn skills_for(seat: &str) -> &'static [&'static str] {
     match seat {
         "po" => &["Приоритизация", "Критерии приёмки"],
-        "lead" => &["Критерии выпуска", "Руководство пилотом", "Руководство выгрузкой"],
+        "lead" => &[
+            "Критерии выпуска",
+            "Руководство пилотом",
+            "Руководство выгрузкой",
+        ],
         "d6" | "d8" => &[
             "Критерии выпуска",
             "Руководство пилотом",

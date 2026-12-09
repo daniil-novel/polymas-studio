@@ -350,7 +350,7 @@ async fn scenario_member_keeps_its_own_portrait_roles_and_skills_across_a_pair()
         Some(json!({
             "revision": study["revision"],
             "memberId":"po",
-            "portraitVersion":0,
+            "portraitVersion":1,
             "fields":{"notes":"Выбирает подтверждённый пример.\nСверяет \"скрытые\" сигналы."},
             "teamRoles":["Координатор","Оценщик"],
             "skills":["Приоритизация","Критерии выпуска"]
@@ -396,5 +396,22 @@ async fn case_catalogue_offers_a_csv_exercise_with_its_own_constraints() {
     let response = ok(&app, "/api/team-studies", None).await;
     let preset = &response["presets"]["csv"];
     assert_eq!(preset["case"]["kind"], "csv");
-    assert!(preset["settings"]["facts"].as_str().unwrap().contains("10 000"));
+    assert!(
+        preset["settings"]["facts"]
+            .as_str()
+            .unwrap()
+            .contains("10 000")
+    );
+}
+
+
+#[test]
+fn mock_login_must_be_local_and_explicit() {
+    use polymas_daemon::study_participants::Relay;
+
+    let loopback = "http://127.0.0.1:1431";
+    assert!(Relay::new(loopback.into(), RELAY.into()).is_err());
+    assert!(Relay::loopback_demo(loopback.into(), RELAY.into()).is_ok());
+    assert!(Relay::loopback_demo("http://0.0.0.0:1431".into(), RELAY.into()).is_err());
+    assert!(Relay::loopback_demo("https://work.invalid".into(), RELAY.into()).is_err());
 }

@@ -14,6 +14,7 @@
     "test:e2e": "playwright test",
     "lint": "eslint .",
     "format:check": "prettier --check apps/desktop/src tests/frontend",
+    "team:demo": "node scripts/team-demo.mjs",
     "desktop": "pwsh -NoProfile -File scripts/desktop.ps1",
     "desktop:build": "pwsh -NoProfile -File scripts/desktop.ps1 -Build",
     "generate:contracts": "node scripts/generate-export-validator.mjs",

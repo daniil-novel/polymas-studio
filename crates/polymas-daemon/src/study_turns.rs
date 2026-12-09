@@ -297,12 +297,21 @@ pub(crate) fn turn_member<'a>(study: &'a Study, turn: &Turn) -> &'a str {
         }
     }
     if matches!(turn.member, "d4" | "qa1") {
-        let role = if turn.member == "d4" { "Developer" } else { "QA Auto" };
-        if let Some(member) = study.members.iter().find(|member| member.role == role && member.channel == "flash") {
+        let role = if turn.member == "d4" {
+            "Developer"
+        } else {
+            "QA Auto"
+        };
+        if let Some(member) = study
+            .members
+            .iter()
+            .find(|member| member.role == role && member.channel == "flash")
+        {
             return &member.id;
         }
     }
-    if study.case.kind.is_csv() && turn.member == "d4"
+    if study.case.kind.is_csv()
+        && turn.member == "d4"
         && let Some(member) = study.best_replacement("d1")
     {
         return &member.id;

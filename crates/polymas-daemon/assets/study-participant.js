@@ -18,7 +18,7 @@ async function refresh() {
     byId('member').textContent = [data.member.name, data.member.role, data.member.grade, data.member.team].join(' · ');
     byId('case').textContent = data.case.title + '\n' + data.case.brief;
     byId('task').textContent = data.waiting?.topic ?? 'Ожидание нового задания';
-    byId('review').hidden = !['rejected', 'qa_confirmed'].includes(data.waiting?.mode);
+    byId('review').hidden = !['rejected', 'approved', 'qa_confirmed', 'risk_handled', 'pilot_passed'].includes(data.waiting?.mode);
     byId('submit-task').hidden = !data.waiting;
     byId('export').href = path + '/export';
     byId('export').hidden = false;

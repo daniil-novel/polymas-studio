@@ -33,6 +33,16 @@ test('managed case uses the daemon, live team chats and all three exports', asyn
   await expect(warning.getByText('Амбидекстрическое лидерство')).toBeVisible();
   await warning.getByRole('button', { name: 'E5', exact: true }).click();
   await expect(page.locator('#study-event-5')).toHaveClass('selected');
+
+  await page.getByText('Состав, навыки и портреты', { exact: true }).click();
+  const availability = page.getByRole('button', { name: 'Изменить портрет Developer 6', exact: true });
+  await availability.click();
+  const alternative = page.getByRole('dialog', { name: 'Участник сценария · Developer 6' });
+  await alternative.getByLabel('Доступен', { exact: true }).uncheck();
+  await alternative.getByRole('button', { name: 'Сохранить участника' }).click();
+  await expect(page.getByText('Руководитель · Амир Каримов · Developer 8', { exact: true })).toBeVisible();
+  await page.getByText('Состав, навыки и портреты', { exact: true }).click();
+
   await page.screenshot({ path: test.info().outputPath('team-warning.png'), fullPage: true });
 
   await page.getByRole('button', { name: 'Применить в прогоне' }).click();
@@ -70,50 +80,94 @@ test('managed case uses the daemon, live team chats and all three exports', asyn
   await expect(page.getByRole('table', { name: 'Сравнение прогонов' })).toBeVisible();
 });
 
-test('a participant supplies a result through the scoped browser page', async ({ context, page, request }) => {
+test('a participant signs in with a local test account and submits a scoped result', async ({ context, page, request }) => {
   const token = process.env.POLYMAS_STUDY_E2E_TOKEN;
-  const relayKey = process.env.POLYMAS_PARTICIPANT_RELAY_KEY;
-  test.skip(!token || !relayKey, 'Requires the isolated browser workflow relay fixture');
+  const code = process.env.POLYMAS_DEMO_LOGIN_CODE;
+  test.skip(!token || !code, 'Requires the isolated account service');
   await page.goto('/#connect=' + encodeURIComponent(token ?? ''));
   await page.getByRole('button', { name: 'Сценарии команды', exact: true }).click();
   await page.getByRole('combobox', { name: 'Режим прогона', exact: true }).selectOption('hybrid');
   await page.getByRole('button', { name: 'Создать прогон', exact: true }).click();
   await page.getByText('Рабочие аккаунты участников').click();
-  await page.getByLabel('Место в команде').selectOption('po');
-  await page.getByLabel('Идентификатор OIDC (sub)').fill('study-browser-employee');
+  await page.getByRole('combobox', { name: 'Место в команде', exact: true }).selectOption('po');
+  await page.getByLabel('Идентификатор OIDC (sub)').fill('demo.participant');
+  await page.getByLabel('Имя сотрудника').fill('Мария Озерова');
   await page.getByLabel('Грейд').fill('Lead');
   await page.getByRole('button', { name: 'Назначить сотрудника' }).click();
   const url = await page.getByRole('link', { name: 'Ссылка для участника' }).getAttribute('href');
   expect(url).toBeTruthy();
+  const endpoint = (url ?? '').replace('/participate/', '/api/study-participant/');
+  expect((await request.get(endpoint)).status()).toBe(401);
 
   const start = page.getByRole('button', { name: 'Следующий ход' });
   await expect(start).toBeEnabled({ timeout: 20_000 });
   await start.click();
   await expect(page.getByText('Ожидается ответ PO')).toBeVisible();
 
-  await context.route('https://study.invalid/**', async (route) => {
-    const incoming = route.request();
-    const target = new URL(incoming.url());
-    const response = await request.fetch('http://127.0.0.1:8787' + target.pathname, {
-      method: incoming.method(),
-      headers: {
-        'x-polymas-relay': relayKey ?? '',
-        'x-polymas-subject': 'study-browser-employee',
-        origin: 'https://study.invalid',
-        ...(incoming.method() === 'POST' ? { 'content-type': 'application/json' } : {}),
-      },
-      data: incoming.postData() ?? undefined,
-    });
-    await route.fulfill({ response });
-  });
   const employee = await context.newPage();
   await employee.goto(url ?? '');
-  await expect(employee.getByText('PO · PO · Lead · Разработка · Продукт', { exact: true })).toBeVisible();
+  await expect(employee.getByRole('heading', { name: 'Учебный аккаунт PolyMAS' })).toBeVisible();
+  await employee.getByLabel('Учебный логин').fill('demo.participant');
+  await employee.getByLabel('Учебный код входа').fill('wrong-demo-code');
+  await employee.getByRole('button', { name: 'Войти в учебный аккаунт' }).click();
+  await expect(employee.getByRole('alert')).toHaveText('Проверьте учебный логин и код.');
+  expect((await context.request.get(endpoint)).status()).toBe(401);
+  await employee.getByLabel('Учебный логин').fill('demo.participant');
+  await employee.getByLabel('Учебный код входа').fill(code ?? '');
+  await employee.getByRole('button', { name: 'Войти в учебный аккаунт' }).click();
+  await expect(employee.getByText('Мария Озерова · PO · Lead · Разработка · Продукт', { exact: true })).toBeVisible();
   await employee.getByLabel('Текст').fill('Цель пилота и критерии согласованы сотрудником.');
   await employee.getByRole('button', { name: 'Передать результат' }).click();
   await expect(page.getByText('Цель пилота и критерии согласованы сотрудником.')).toBeVisible();
   await expect(page.getByText('Ожидается ответ PO')).toHaveCount(0);
+  const own = await (await context.request.get(endpoint)).json();
+  expect(own.records.every((record: { channel: string }) => record.channel === 'product')).toBe(true);
+  expect(own.records.some((record: { actor: string; source: string }) =>
+    record.actor === 'Мария Озерова' && record.source === 'human')).toBe(true);
+  const denied = await context.request.post(endpoint, {
+    headers: { origin: 'https://unrelated.invalid' },
+    data: { revision: own.revision, text: 'Чужой запрос', respond: false },
+  });
+  expect(denied.status()).toBe(403);
   await employee.screenshot({ path: test.info().outputPath('team-participant.png'), fullPage: true });
+});
+
+test('CSV control and intervention finish with separate measured outcomes', async ({ page }) => {
+  const token = process.env.POLYMAS_STUDY_E2E_TOKEN;
+  test.skip(!token, 'Requires the isolated daemon fixture');
+  await page.setViewportSize({ width: 1440, height: 1100 });
+  await page.goto('/#connect=' + encodeURIComponent(token ?? ''));
+  await page.getByRole('button', { name: 'Сценарии команды', exact: true }).click();
+  await page.getByRole('combobox', { name: 'Шаблон кейса' }).selectOption('csv');
+  await page.getByRole('button', { name: 'Создать прогон', exact: true }).click();
+  const start = page.getByRole('button', { name: 'Запустить моделирование' });
+  await expect(start).toBeEnabled();
+  await start.click();
+  const proposal = page.getByRole('button', { name: 'Применить в прогоне' });
+  await expect(proposal).toBeEnabled({ timeout: 30_000 });
+  await expect(page.getByText('WARNING PSY-VOICE-01', { exact: true })).toBeVisible();
+  await expect(page.getByText('WARNING PSY-ROLE-01', { exact: true })).toBeVisible();
+  await expect(page.getByText('Developer 1 недоступен', { exact: false })).toBeVisible();
+
+  await page.getByLabel('Что проверить').fill('Проверьте риск раскрытия обращений чужого аккаунта.');
+  await page.getByRole('button', { name: 'Попросить проверку' }).click();
+  await expect(page.getByText('Независимая проверка E', { exact: false })).toBeVisible();
+  await proposal.click();
+  await expect(page.getByRole('heading', { name: 'Пилот', exact: true })).toBeVisible();
+  await start.click();
+  const report = page.getByRole('heading', { name: 'Итоговый отчёт' });
+  await expect(report).toBeVisible({ timeout: 30_000 });
+  await expect(page.getByText('Синтетический пример OWN_ACCOUNT.', { exact: false })).toBeVisible();
+  await page.getByRole('button', { name: 'Создать парный прогон' }).click();
+  await expect(start).toBeEnabled();
+  await start.click();
+  await expect(report).toBeVisible({ timeout: 30_000 });
+  const comparison = page.getByRole('table', { name: 'Сравнение прогонов' });
+  const treated = comparison.getByRole('row').filter({ hasText: 'B · Управляемый прогон' });
+  const control = comparison.getByRole('row').filter({ hasText: 'A · Штатное согласование' });
+  await expect(treated.getByRole('cell', { name: '3 / 3', exact: true })).toHaveCount(2);
+  await expect(control.getByRole('cell', { name: '1 / 3', exact: true })).toHaveCount(2);
+  await page.screenshot({ path: test.info().outputPath('team-csv-comparison.png'), fullPage: true });
 });
 
 test('portrait editor keeps free-form data per agent instance after reload', async ({ page, request }) => {

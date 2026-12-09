@@ -41,6 +41,11 @@ def render(study, metrics, comparison):
     add("Решения с критерием: " + str(metrics["reasonedDecisions"]) + " из " + str(metrics["decisions"]))
     add("Подтверждённые проверки пилота: " + str(metrics["pilotChecks"]) + " из 3")
     add("Закрытые риски: " + str(metrics["resolvedRisks"]))
+    time = metrics.get("riskResolutionSeconds")
+    add("Время до закрытия первого риска: " + (str(time) + " с" if time is not None else "не закрыт"))
+    if study["case"].get("kind") == "csv":
+        add("Учтённые условия выгрузки: " + str(metrics["requirementsCovered"]) + " из 3")
+        add("Ходы сценария: " + str(metrics["turns"]))
     if comparison:
         add("Парный прогон " + comparison["id"] + " · " + comparison["mode"])
         add("Проверки пилота в парном прогоне: " + str(comparison["metrics"]["pilotChecks"]) + " из 3")
@@ -55,7 +60,9 @@ def render(study, metrics, comparison):
     add("Подтверждающие записи", heading)
     event_ids = {key for warning in study["warnings"] for key in warning["evidence"]}
     for event in study["records"]:
-        if event["id"] in event_ids:
+        if event["id"] in event_ids or event["kind"] in (
+            "pilot_passed", "pilot_gap", "risk_handled", "role_filled", "check_result",
+        ):
             add("E" + str(event["id"]) + " · " + event["actor"] + " · " + event["text"])
     doc.build(items)
     return out.getvalue()

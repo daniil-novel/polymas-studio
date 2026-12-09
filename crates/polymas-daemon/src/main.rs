@@ -5,6 +5,8 @@ use polymas_core::{
 use polymas_daemon::{AppState, router, run_api, runtime};
 use std::{io::Write, path::PathBuf, time::Duration};
 
+mod demo_executor;
+
 #[tokio::main]
 async fn main() {
     if let Err(error) = serve().await {
@@ -23,7 +25,7 @@ async fn serve() -> Result<()> {
     }
     if args.iter().any(|a| a == "--help") {
         println!(
-            "PolyMAS service\n--workspace ABSOLUTE_PATH --port PORT [--slots N] [--codex ABSOLUTE_EXE] [--dev]\nPOLYMAS_CONTROL_TOKEN is supplied by the desktop launcher. Listens on 127.0.0.1 only."
+            "PolyMAS service\n--workspace ABSOLUTE_PATH --port PORT [--slots N] [--codex ABSOLUTE_EXE] [--dev [--demo-participant [--demo-executor]]]\nPOLYMAS_CONTROL_TOKEN is supplied by the desktop launcher. Listens on 127.0.0.1 only."
         );
         return Ok(());
     }
@@ -32,12 +34,24 @@ async fn serve() -> Result<()> {
     let mut capacity = 1_usize;
     let mut codex = None;
     let mut dev = false;
+    let mut demo_participant = false;
+    let mut demo_executor_enabled = false;
     let mut adoption_timeout = None;
     let mut index = 0;
     while index < args.len() {
         let key = &args[index];
         if key == "--dev" {
             dev = true;
+            index += 1;
+            continue;
+        }
+        if key == "--demo-participant" {
+            demo_participant = true;
+            index += 1;
+            continue;
+        }
+        if key == "--demo-executor" {
+            demo_executor_enabled = true;
             index += 1;
             continue;
         }
@@ -71,6 +85,14 @@ async fn serve() -> Result<()> {
         }
         index += 2;
     }
+    polymas_core::error::require(
+        !demo_participant || dev,
+        "Учебный вход доступен только в локальном режиме --dev",
+    )?;
+    polymas_core::error::require(
+        !demo_executor_enabled || (demo_participant && codex.is_none()),
+        "Учебный исполнитель требует --dev --demo-participant и отдельный рабочий каталог",
+    )?;
     let root = root.ok_or_else(|| Error::Validation("Укажите --workspace".into()))?;
     polymas_core::error::require(
         root.is_absolute() && (1..=5000).contains(&capacity),
@@ -90,11 +112,14 @@ async fn serve() -> Result<()> {
         origins.push("http://127.0.0.1:1420".into());
     }
     let state = AppState::new(Engine::open(&root)?, token, origins)?;
-    let state = match (
+    let mut state = match (
         std::env::var("POLYMAS_PARTICIPANT_ORIGIN").ok(),
         std::env::var("POLYMAS_PARTICIPANT_RELAY_KEY").ok(),
     ) {
-        (None, None) => state,
+        (None, None) if !demo_participant => state,
+        (Some(origin), Some(credential)) if demo_participant => state.with_participant_relay(
+            polymas_daemon::study_participants::Relay::loopback_demo(origin, credential)?,
+        ),
         (Some(origin), Some(credential)) => state.with_participant_relay(
             polymas_daemon::study_participants::Relay::new(origin, credential)?,
         ),
@@ -104,6 +129,19 @@ async fn serve() -> Result<()> {
             ));
         }
     };
+    state.study_demo = demo_executor_enabled;
+    if demo_executor_enabled {
+        *state.runtime_options.write().await = Some(runtime::RuntimeOptions::new(
+            std::sync::Arc::new(demo_executor::DemoExecutor),
+            capacity,
+        )?);
+        *state.runtime_status.write().await = run_api::RuntimeStatus {
+            ready: true,
+            capacity,
+            probe: None,
+            error: None,
+        };
+    }
     if let Some(seconds) = adoption_timeout {
         state.require_adoption();
         let pending = state.clone();
@@ -124,7 +162,9 @@ async fn serve() -> Result<()> {
     std::io::stdout().flush()?;
     let background = state.clone();
     let worker = tokio::spawn(async move {
-        let _ = run_api::configure_runtime(&background, codex, capacity).await;
+        if !demo_executor_enabled {
+            let _ = run_api::configure_runtime(&background, codex, capacity).await;
+        }
         let mut turns = tokio::task::JoinSet::new();
         let mut interval = tokio::time::interval(Duration::from_millis(250));
         loop {

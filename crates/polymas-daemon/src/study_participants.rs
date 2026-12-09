@@ -28,15 +28,24 @@ pub struct Relay {
 
 impl Relay {
     pub fn new(origin: String, credential: String) -> Result<Self> {
+        Self::configure(origin, credential, false)
+    }
+
+    pub fn loopback_demo(origin: String, credential: String) -> Result<Self> {
+        Self::configure(origin, credential, true)
+    }
+
+    fn configure(origin: String, credential: String, demo: bool) -> Result<Self> {
         let url = reqwest::Url::parse(&origin)
             .map_err(|_| Error::Validation("Неверный HTTPS-адрес участников".into()))?;
         require(
-            url.scheme() == "https"
+            ((url.scheme() == "https" && !demo)
+                || (demo && url.scheme() == "http" && url.host_str() == Some("127.0.0.1")))
                 && url.origin().ascii_serialization() == origin
                 && url.host_str().is_some()
                 && credential.len() >= 48
                 && credential.bytes().all(|byte| byte.is_ascii_alphanumeric()),
-            "Для входа нужен HTTPS origin и случайный ключ реле длиной от 48 символов",
+            "Проверьте origin участников и случайный ключ реле длиной от 48 символов",
         )?;
         Ok(Self {
             origin,
@@ -132,6 +141,7 @@ struct Binding {
     member_id: String,
     subject: Option<String>,
     grade: String,
+    display_name: Option<String>,
 }
 
 async fn bind(
@@ -178,11 +188,20 @@ async fn bind(
             )?;
             bindings.retain(|_, seat| seat != &member.id);
             bindings.insert(key, member.id.clone());
+            if let Some(name) = &input.display_name {
+                require(
+                    !name.trim().is_empty() && name.chars().count() <= 120
+                        && !name.chars().any(char::is_control),
+                    "Введите отображаемое имя до 120 символов",
+                )?;
+            }
             member.source = Source::Human;
             member.grade = input.grade;
+            member.participant_name = input.display_name;
         } else {
             bindings.retain(|_, seat| seat != &member.id);
             member.source = Source::Agent;
+            member.participant_name = None;
             if saved.value.waiting_for.as_deref() == Some(member.id.as_str()) {
                 saved.value.waiting_for = None;
             }
@@ -252,7 +271,8 @@ async fn view(
     Ok(Json(json!({
         "revision":saved.revision,
         "case":saved.value.case,
-        "member":{"name":member.name,"role":member.role,"grade":member.grade,
+        "member":{"name":member.participant_name.as_ref().unwrap_or(&member.name),"seat":member.name,
+            "role":member.role,"grade":member.grade,
             "team":saved.value.channels.get(&member.channel)},
         "records":records,
         "waiting":turn.map(|turn| json!({"topic":turn.topic,"mode":turn.kind})),
@@ -295,17 +315,20 @@ async fn message(
         RecordKind::Message
     };
     let (kind, related) = team_study::event_action(&saved.value, action, input.confirmed);
-    saved.value.append(Record {
+    let event_id = saved.value.append(Record {
         id: 0,
         at: String::new(),
         channel: member.channel,
-        actor: member.name,
+        actor: member.participant_name.unwrap_or(member.name),
         source: Source::Human,
         kind,
         text: input.text,
         related,
         criterion: input.criterion,
     });
+    team_study::apply_member_event(&mut saved.value, &member_id, kind, event_id);
+    let changed = team_study::refresh_warnings(&mut saved.value);
+    saved.value.review_pending |= changed;
     let mut engine = state.engine.lock().await;
     engine.workspace.db.transaction(|tx| {
         let current = tx.get::<Bindings>(BINDINGS, &id)?;

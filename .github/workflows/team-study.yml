@@ -38,7 +38,7 @@ jobs:
           if ldd "$chromium_shell" | grep 'not found'; then
             npx playwright install-deps chromium
           fi
-      - name: Browser against the daemon and CLI transport fixture
+      - name: Browser against the daemon, local account and sample executor
         if: always() && steps.browser.outcome == 'success'
         shell: bash
         run: |
@@ -46,18 +46,21 @@ jobs:
           work_area="$(mktemp -d)"
           export POLYMAS_STUDY_E2E_TOKEN="study-browser-test-owner-0123456789"
           export POLYMAS_CONTROL_TOKEN="$POLYMAS_STUDY_E2E_TOKEN"
-          export POLYMAS_PARTICIPANT_ORIGIN=https://study.invalid
-          export POLYMAS_PARTICIPANT_RELAY_KEY=browserAcceptanceFixtureRelayKeyForTheLocalDaemon00000
-          { echo '#!/usr/bin/env python3'; cat tests/e2e/fixtures/study_codex.py; } > "$work_area/codex"
-          chmod 700 "$work_area/codex"
-          target/debug/polymas-daemon --workspace "$work_area/workspace" --port 8787 --dev --codex "$work_area/codex" > "$work_area/daemon.log" 2>&1 &
+          export POLYMAS_PARTICIPANT_ORIGIN=http://127.0.0.1:1431
+          export POLYMAS_PARTICIPANT_RELAY_KEY="$(node -p "require('node:crypto').randomBytes(32).toString('hex')")"
+          export POLYMAS_DEMO_LOGIN_CODE="$(node -p "require('node:crypto').randomBytes(18).toString('base64url')")"
+          target/debug/polymas-daemon --workspace "$work_area/workspace" --port 8787 --dev --demo-participant --demo-executor > "$work_area/daemon.log" 2>&1 &
           daemon_pid=$!
-          trap 'kill "$daemon_pid" 2>/dev/null || true' EXIT
+          node scripts/team-demo.mjs --relay-only > "$work_area/account.log" 2>&1 &
+          account_pid=$!
+          trap 'kill "$daemon_pid" "$account_pid" 2>/dev/null || true' EXIT
           for attempt in {1..100}; do
-            if curl -sf -H "Authorization: Bearer $POLYMAS_CONTROL_TOKEN" http://127.0.0.1:8787/api/state > /dev/null; then break; fi
+            if curl -sf -H "Authorization: Bearer $POLYMAS_CONTROL_TOKEN" http://127.0.0.1:8787/api/state > /dev/null \
+              && curl -sf http://127.0.0.1:1431/demo > /dev/null; then break; fi
             sleep .2
           done
           curl -sf -H "Authorization: Bearer $POLYMAS_CONTROL_TOKEN" http://127.0.0.1:8787/api/state > /dev/null
+          curl -sf http://127.0.0.1:1431/demo > /dev/null
           npx playwright test -c playwright.team-study.config.ts
       - uses: actions/upload-artifact@v4
         if: always()
