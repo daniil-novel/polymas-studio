@@ -387,3 +387,14 @@ async fn scenario_member_keeps_its_own_portrait_roles_and_skills_across_a_pair()
             .contains("подтверждённый пример")
     );
 }
+
+#[tokio::test]
+async fn case_catalogue_offers_a_csv_exercise_with_its_own_constraints() {
+    let root = tempfile::tempdir().unwrap();
+    let state = AppState::new(Engine::open(root.path()).unwrap(), OWNER.into(), vec![]).unwrap();
+    let app = router(state);
+    let response = ok(&app, "/api/team-studies", None).await;
+    let preset = &response["presets"]["csv"];
+    assert_eq!(preset["case"]["kind"], "csv");
+    assert!(preset["settings"]["facts"].as_str().unwrap().contains("10 000"));
+}

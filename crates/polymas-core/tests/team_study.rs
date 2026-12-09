@@ -73,3 +73,44 @@ fn temporary_team_returns_members_to_permanent_channels() {
     assert_eq!(study.member("d4").unwrap().channel, "platform");
     assert_eq!(study.member("a3").unwrap().channel, "integrations");
 }
+
+#[test]
+fn study_roster_groups_distinct_fictional_portraits_by_stable_seat() {
+    use polymas_core::team_study::{CaseStudy, Mode, Study};
+    use std::collections::BTreeSet;
+
+    let study = Study::new(CaseStudy::default(), Mode::Intervention, &Default::default()).unwrap();
+    let mut names = BTreeSet::new();
+    let mut ages = BTreeSet::new();
+    for seat in &study.members {
+        for field in ["displayName", "age", "education", "emotions", "risk", "recovery"] {
+            assert!(
+                seat.portrait.fields.contains_key(field),
+                "{}: {field}",
+                seat.id
+            );
+        }
+        names.insert(&seat.portrait.fields["displayName"]);
+        ages.insert(&seat.portrait.fields["age"]);
+    }
+    assert_eq!(names.len(), 19);
+    assert!(ages.len() >= 10);
+}
+
+#[test]
+fn temporary_team_selects_another_qa_when_the_default_lacks_the_required_skill() {
+    use polymas_core::team_study::{CaseStudy, Collaboration, Mode, Study};
+
+    let mut study = Study::new(CaseStudy::default(), Mode::Intervention, &Default::default()).unwrap();
+    study.settings.collaboration = Collaboration::Flash;
+    study
+        .members
+        .iter_mut()
+        .find(|seat| seat.id == "qa1")
+        .unwrap()
+        .skills
+        .clear();
+    study.start_flash();
+    assert_eq!(study.member("qa2").unwrap().channel, "flash");
+    assert_eq!(study.member("qa1").unwrap().channel, "operations");
+}
