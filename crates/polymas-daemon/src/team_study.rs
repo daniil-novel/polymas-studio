@@ -575,18 +575,17 @@ async fn execute_turn(
     } else {
         Source::Agent
     };
-    if turn.kind == RecordKind::Checkpoint {
-        if study
+    if turn.kind == RecordKind::Checkpoint
+        && study
             .records
             .last()
             .is_none_or(|record| record.kind != RecordKind::Checkpoint)
-        {
-            study.append(system(
-                "platform",
-                RecordKind::Checkpoint,
-                "Контрольная точка согласования",
-            ));
-        }
+    {
+        study.append(system(
+            "platform",
+            RecordKind::Checkpoint,
+            "Контрольная точка согласования",
+        ));
     }
     let review = if observer {
         warnings(&study.records)
