@@ -177,6 +177,24 @@ test('CSV control and intervention finish with separate measured outcomes', asyn
   await page.screenshot({ path: test.info().outputPath('team-csv-comparison.png'), fullPage: true });
 });
 
+test('CSV gives the temporary collaboration a working chat and closes it at the end', async ({ page }) => {
+  const token = process.env.POLYMAS_STUDY_E2E_TOKEN;
+  test.skip(!token, 'Requires the isolated daemon fixture');
+  await page.goto('/#connect=' + encodeURIComponent(token ?? ''));
+  await page.getByRole('button', { name: 'Сценарии команды', exact: true }).click();
+  await page.getByRole('combobox', { name: 'Шаблон кейса' }).selectOption('csv');
+  await page.getByRole('combobox', { name: 'Сотрудничество' }).selectOption('flash');
+  await page.getByRole('combobox', { name: 'Режим прогона' }).selectOption('baseline');
+  await page.getByRole('button', { name: 'Создать прогон', exact: true }).click();
+  const start = page.getByRole('button', { name: 'Запустить моделирование' });
+  await expect(start).toBeEnabled();
+  await start.click();
+  await expect(page.getByRole('heading', { name: 'Итоговый отчёт' })).toBeVisible({ timeout: 30_000 });
+  const archived = page.getByRole('region', { name: 'Временная группа · завершена' });
+  await expect(archived.getByRole('listitem').first()).toBeVisible();
+  await page.screenshot({ path: test.info().outputPath('team-csv-temporary-group.png'), fullPage: true });
+});
+
 test('portrait editor keeps free-form data per agent instance after reload', async ({ page, request }) => {
   const token = process.env.POLYMAS_STUDY_E2E_TOKEN;
   test.skip(!token, 'Requires the isolated daemon fixture');

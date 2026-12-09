@@ -138,7 +138,12 @@ fn legacy_run_rebuilds_default_eligibility_without_replacing_custom_skills() {
     use serde_json::json;
 
     let mut previous = serde_json::to_value(
-        Study::new(CaseStudy::default(), Mode::Intervention, &Default::default()).unwrap(),
+        Study::new(
+            CaseStudy::default(),
+            Mode::Intervention,
+            &Default::default(),
+        )
+        .unwrap(),
     )
     .unwrap();
     previous.as_object_mut().unwrap().remove("rosterRevision");
@@ -151,7 +156,10 @@ fn legacy_run_rebuilds_default_eligibility_without_replacing_custom_skills() {
             _ => {}
         }
         member.as_object_mut().unwrap().remove("availability");
-        member.as_object_mut().unwrap().remove("initialAvailability");
+        member
+            .as_object_mut()
+            .unwrap()
+            .remove("initialAvailability");
     }
     let mut restored: Study = serde_json::from_value(previous).unwrap();
     restored.paused = true;
