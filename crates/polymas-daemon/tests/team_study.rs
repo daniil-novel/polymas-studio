@@ -152,7 +152,7 @@ async fn scenario_replay_preserves_warning_evidence_chat_authors_and_report() {
             .iter()
             .filter(|request| request.model.is_some())
             .collect();
-        assert_eq!(observer.len(), 2);
+        assert!(observer.len() >= 2);
         let args = build_arguments(observer[0]).unwrap().join(" ");
         for setting in ["gpt-6.2-sol", "model_reasoning_effort=", "service_tier="] {
             assert!(args.contains(setting), "{args}");

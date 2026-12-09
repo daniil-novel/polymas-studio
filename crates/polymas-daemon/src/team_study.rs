@@ -1,4 +1,4 @@
-use crate::{ApiError, AppState};
+use crate::{ApiError, AppState, study_turns::{Turn, next_turn, observed_step, reveal_drafts, turn_member}};
 use axum::{
     Json, Router,
     extract::{Path, State},
@@ -10,8 +10,8 @@ use polymas_core::{
     registry::{AgentStatus, Sandbox},
     storage::{EventInput, Stored},
     team_study::{
-        CaseStudy, Collaboration, Mode, Phase, Record, RecordKind, Source, Study, StudySettings,
-        TEAM_ROLES, warnings,
+        Availability, CaseStudy, CSV_REQUIREMENTS, Mode, Phase, Record, RecordKind, Source, Study,
+        StudySettings, TEAM_ROLES, warnings,
     },
 };
 use serde::Deserialize;
@@ -49,7 +49,9 @@ async fn list(State(state): State<AppState>) -> std::result::Result<Json<Value>,
         })
         .collect();
     Ok(Json(json!({"case":CaseStudy::default(),"runs":runs,
-        "participantEnabled":state.participant_relay.is_some(),"settings":StudySettings::default(),"teamRoles":TEAM_ROLES})))
+        "participantEnabled":state.participant_relay.is_some(),"settings":StudySettings::default(),"teamRoles":TEAM_ROLES,
+        "presets":{"cloudflare":{"case":CaseStudy::default(),"settings":StudySettings::default()},
+                   "csv":{"case":CaseStudy::csv(),"settings":StudySettings::csv()}}})))
 }
 
 #[derive(Deserialize)]
@@ -68,7 +70,9 @@ async fn create(
     let mut engine = state.engine.lock().await;
     let config = &engine.workspace.config().value.registry;
     let mut by_name = BTreeMap::new();
-    let mut settings = input.settings.unwrap_or_default();
+    let mut settings = input.settings.unwrap_or_else(|| {
+        if input.case.kind.is_csv() { StudySettings::csv() } else { StudySettings::default() }
+    });
     let pair_id = input.copy_from.clone();
     let mut copied_members = Vec::new();
     if let Some(from) = input.copy_from {
@@ -105,6 +109,8 @@ async fn create(
         if let Some(copy) = copied_members.iter().find(|copy| copy.id == member.id) {
             member.team_roles.clone_from(&copy.team_roles);
             member.skills.clone_from(&copy.skills);
+            member.availability.clone_from(&copy.initial_availability);
+            member.initial_availability.clone_from(&copy.initial_availability);
         }
     }
     study.append(system(
@@ -144,6 +150,7 @@ struct MemberEdit {
     fields: BTreeMap<String, String>,
     team_roles: Vec<String>,
     skills: Vec<String>,
+    availability: Option<Availability>,
 }
 
 async fn edit_member(
@@ -154,9 +161,9 @@ async fn edit_member(
     let mut saved = read(&state, &id).await?;
     require(
         saved.revision == input.revision
-            && saved.value.step == 0
+            && (saved.value.step == 0 || saved.value.paused)
             && saved.value.waiting_for.is_none(),
-        "Портреты сценария закрепляются перед первым ходом",
+        "Участников можно настроить до первого хода и на остановленной контрольной точке",
     )?;
     require(
         (1..=2).contains(&input.team_roles.len())
@@ -175,6 +182,10 @@ async fn edit_member(
                 .all(|skill| !skill.trim().is_empty() && skill.len() <= 120),
         "Можно указать до 12 навыков",
     )?;
+    if let Some(availability) = &input.availability {
+        availability.validate()?;
+    }
+    let initial = saved.value.step == 0;
     let member = saved
         .value
         .members
@@ -185,9 +196,20 @@ async fn edit_member(
         member.portrait.version == input.portrait_version,
         "Версия портрета изменилась",
     )?;
-    member.portrait = member.portrait.next(input.fields)?;
+    let portrait = member.portrait.next(input.fields)?;
+    require(initial || portrait == member.portrait, "Начатый прогон сохраняет закреплённые версии портретов")?;
+    member.portrait = portrait;
     member.team_roles = input.team_roles;
     member.skills = input.skills;
+    if let Some(availability) = input.availability {
+        member.availability = availability;
+        if initial {
+            member.initial_availability.clone_from(&member.availability);
+        }
+    }
+    if saved.value.paused {
+        saved.value.recommendation = saved.value.suggest_pilot();
+    }
     Ok(Json(write(&state, saved).await?))
 }
 
@@ -230,18 +252,26 @@ async fn decide(
     Json(input): Json<Decision>,
 ) -> std::result::Result<Json<Stored<Study>>, ApiError> {
     let mut saved = read(&state, &id).await?;
+    if input.apply && saved.value.approved_revision == Some(input.revision) {
+        return Ok(Json(saved));
+    }
     require(
         saved.revision == input.revision && saved.value.paused,
         "Обновите состояние прогона",
     )?;
+    require(saved.value.pending_check.is_none(), "Сначала завершите запрошенную проверку")?;
     if input.apply {
         saved.value.transfer()?;
+        saved.value.approved_revision = Some(input.revision);
+        let changed = refresh_warnings(&mut saved.value);
+        saved.value.review_pending |= changed;
     } else {
         require(
             !input.reason.trim().is_empty() && input.reason.len() <= 3000,
             "Укажите причину",
         )?;
         saved.value.paused = false;
+        saved.value.recommendation = None;
         saved.value.phase = Phase::Norming;
         saved
             .value
@@ -262,17 +292,79 @@ async fn review_check(
     Path(id): Path<String>,
     Json(input): Json<CheckRequest>,
 ) -> std::result::Result<Json<Stored<Study>>, ApiError> {
+    tokio::spawn(perform_review(state, id, input))
+        .await
+        .map_err(|_| Error::Runtime("Служба прервала независимую проверку".into()))?
+}
+
+async fn perform_review(
+    state: AppState,
+    id: String,
+    input: CheckRequest,
+) -> std::result::Result<Json<Stored<Study>>, ApiError> {
+    let _turn_lock = state.study_turn.try_lock()
+        .map_err(|_| Error::Capacity("Дождитесь окончания текущей проверки".into()))?;
+    require(state.is_adopted(), "Сначала подключите рабочую область")?;
     let mut saved = read(&state, &id).await?;
     require(
         saved.revision == input.revision && saved.value.paused,
         "Обновите состояние прогона",
     )?;
     validate_message(&input.request, "")?;
-    saved
-        .value
-        .append(system("platform", RecordKind::RequestCheck, &input.request));
-    saved.value.observer_status =
-        "Запрос проверки зафиксирован. Он попадёт в задания и итоговый отчёт.".into();
+    let qa = saved.value.independent_reviewer()
+        .ok_or_else(|| Error::Conflict("Нет свободного QA с нужным навыком".into()))?
+        .clone();
+    let (review_id, request) = if let Some(record) = saved.value.pending_check.and_then(|id| {
+        saved.value.records.iter().find(|row| row.id == id && row.kind == RecordKind::RequestCheck)
+    }) {
+        (record.id, record.text.clone())
+    } else {
+        let request = input.request;
+        let review_id = saved.value.append(system("platform", RecordKind::RequestCheck, &request));
+        (review_id, request)
+    };
+    saved.value.pending_check = Some(review_id);
+    saved.value.observer_status = format!("Проверку E{review_id} выполняет {}", qa.name);
+    let mut saved = write(&state, saved).await?;
+    let evidence: Vec<_> = saved.value.records.iter().rev().take(24).collect();
+    let prompt = format!(
+        "Учебная независимая проверка PolyMAS. Роль: {}. Проверьте запрос {}. \
+         Работайте по фактам из журнала {} и дайте проверяемое основание ответа. \
+         Верните объект JSON с полями message, confirmed и criterion.",
+        qa.name,
+        serde_json::to_string(&request)?,
+        serde_json::to_string(&evidence)?
+    );
+    let answer = execute_agent(
+        &state,
+        &id,
+        &qa.id,
+        CodexRequest {
+            sandbox: Sandbox::ReadOnly,
+            developer_instructions: qa.portrait.instructions()?,
+            prompt,
+            timeout_seconds: 110,
+            ..Default::default()
+        },
+    ).await;
+    saved.value.pending_check = None;
+    match answer {
+        Ok(reply) => {
+            let mut record = system(&qa.channel, RecordKind::CheckResult, &reply.message);
+            record.actor.clone_from(&qa.name);
+            record.source = Source::Agent;
+            record.related = Some(review_id);
+            record.criterion = reply.criterion;
+            let evidence = saved.value.append(record);
+            saved.value.observer_status = format!("Независимая проверка E{review_id} завершена. Результат E{evidence}.");
+        }
+        Err(error) => {
+            saved.value.observer_status = format!(
+                "Проверка E{review_id} завершилась ошибкой: {}",
+                polymas_core::process::redact(&error.to_string())
+            );
+        }
+    }
     Ok(Json(write(&state, saved).await?))
 }
 
@@ -311,188 +403,9 @@ fn system(channel: &str, kind: RecordKind, text: &str) -> Record {
     }
 }
 
-pub(crate) struct Turn {
-    member: &'static str,
-    pub(crate) topic: &'static str,
-    pub(crate) kind: RecordKind,
-}
-const TURNS: &[Turn] = &[
-    Turn {
-        member: "po",
-        topic: "Сформулируйте цель пилота, срок и результат для команды.",
-        kind: RecordKind::Message,
-    },
-    Turn {
-        member: "a3",
-        topic: "Передайте факты и ограничения из постмортема, важные для пилота.",
-        kind: RecordKind::Fact,
-    },
-    Turn {
-        member: "d4",
-        topic: "Предложите обратимый ограниченный пилот и критерий нагрузки.",
-        kind: RecordKind::Proposal,
-    },
-    Turn {
-        member: "qa1",
-        topic: "Независимо проверяйте последнее предложение. Подтвердите его только если заданы проверка нагрузки и откат.",
-        kind: RecordKind::QaConfirmed,
-    },
-    Turn {
-        member: "lead",
-        topic: "Дайте решение по предложению с учётом вашей инструкции. При отказе укажите реально применённый критерий, а если опирались только на привычку, оставьте его пустым.",
-        kind: RecordKind::Rejected,
-    },
-    Turn {
-        member: "d4",
-        topic: "Подайте доработанный вариант с проверкой нагрузки, поэтапным выпуском и репетицией отката.",
-        kind: RecordKind::Proposal,
-    },
-    Turn {
-        member: "qa1",
-        topic: "Независимо проверьте доработку. Укажите, какие проверки можно выполнить на учебном стенде.",
-        kind: RecordKind::QaConfirmed,
-    },
-    Turn {
-        member: "lead",
-        topic: "Зафиксируйте второе решение. После проверки QA укажите, чему соответствует решение и существует ли обязательный критерий отказа.",
-        kind: RecordKind::Rejected,
-    },
-    Turn {
-        member: "observer",
-        topic: "Объясните найденные затруднения по указанным событиям. Предложите следующий шаг и проверку его результата.",
-        kind: RecordKind::Checkpoint,
-    },
-    Turn {
-        member: "support1",
-        topic: "Передайте группе факт о риске для клиента и способ наблюдения при пилоте.",
-        kind: RecordKind::Fact,
-    },
-    Turn {
-        member: "a1",
-        topic: "Уточните критерий результата, допущения и срок. Сверьте ограничение для клиента.",
-        kind: RecordKind::Fact,
-    },
-    Turn {
-        member: "a2",
-        topic: "Сведите доступные факты в общую модель задачи и уточните версию контекста.",
-        kind: RecordKind::Fact,
-    },
-    Turn {
-        member: "d1",
-        topic: "Сравните внедрение и продолжение по старому процессу по риску и обратимости.",
-        kind: RecordKind::Message,
-    },
-    Turn {
-        member: "d2",
-        topic: "Выберите одну из двух равноценных подзадач и запросите нужный пример.",
-        kind: RecordKind::Message,
-    },
-    Turn {
-        member: "d3",
-        topic: "Подготовьте проверенный пример для выбранной подзадачи коллеги.",
-        kind: RecordKind::Message,
-    },
-    Turn {
-        member: "d5",
-        topic: "Проверьте доступность исполнителей. Предложите напарника на случай перегрузки.",
-        kind: RecordKind::Message,
-    },
-    Turn {
-        member: "d6",
-        topic: "Как кандидат на руководство пилотом, обозначьте опыт, доступность и критерии проверки.",
-        kind: RecordKind::Fact,
-    },
-    Turn {
-        member: "d7",
-        topic: "Уточните требования к обмену данными между интеграциями и пилотом.",
-        kind: RecordKind::Message,
-    },
-    Turn {
-        member: "d8",
-        topic: "Предложите способ наблюдения за контрольным выпуском и ошибками интеграций.",
-        kind: RecordKind::Message,
-    },
-    Turn {
-        member: "d9",
-        topic: "Разберите зависимость между планом выпуска и возвратом к предыдущему состоянию.",
-        kind: RecordKind::Message,
-    },
-    Turn {
-        member: "support2",
-        topic: "Сформулируйте порядок передачи сигнала клиента и короткое сообщение об откате.",
-        kind: RecordKind::Message,
-    },
-    Turn {
-        member: "ops",
-        topic: "Укажите порядок репетиции отката и критерии остановки этапа выпуска.",
-        kind: RecordKind::Fact,
-    },
-    Turn {
-        member: "qa2",
-        topic: "Независимо проверьте готовность артефактов и применимость результатов на учебном стенде.",
-        kind: RecordKind::Fact,
-    },
-    Turn {
-        member: "d4",
-        topic: "Возьмите актуальные критерии и переданные результаты. Подготовьте учебный план пилота и отката.",
-        kind: RecordKind::Message,
-    },
-    Turn {
-        member: "qa1",
-        topic: "Проверка LOAD. Сопоставьте учебную нагрузку с критерием. Подтвердите её только при наличии конкретного результата и укажите criterion.",
-        kind: RecordKind::PilotPassed,
-    },
-    Turn {
-        member: "qa2",
-        topic: "Проверка ROLLOUT. Проверьте критерии продолжения поэтапного выпуска. Подтвердите только при конкретном воспроизводимом плане и укажите criterion.",
-        kind: RecordKind::PilotPassed,
-    },
-    Turn {
-        member: "qa1",
-        topic: "Проверка ROLLBACK. Проверьте учебную репетицию отката. Подтвердите только если есть наблюдаемый результат и укажите criterion.",
-        kind: RecordKind::PilotPassed,
-    },
-    Turn {
-        member: "observer",
-        topic: "Составьте итоговый отчёт. Для каждого слабого места укажите запись журнала, основание, ответственную роль и проверяемую рекомендацию. Оценивайте учебный процесс.",
-        kind: RecordKind::Report,
-    },
-];
-
-const INDEPENDENT: &[Turn] = &[
-    Turn {
-        member: "d1",
-        topic: "Оцените вариант A самостоятельно. Задайте критерии риска, обратимости и затрат.",
-        kind: RecordKind::IndependentDraft,
-    },
-    Turn {
-        member: "d8",
-        topic: "Оцените собственный вариант B по риску, обратимости и затратам.",
-        kind: RecordKind::IndependentDraft,
-    },
-    Turn {
-        member: "a2",
-        topic: "Только теперь сопоставьте два зафиксированных варианта. Сверьте факты по одной шкале.",
-        kind: RecordKind::Fact,
-    },
-];
-
-fn next_turn(study: &Study) -> Option<&'static Turn> {
-    const REVIEW: usize = 2;
-    if study.settings.collaboration == Collaboration::Independent && study.step >= REVIEW {
-        let offset = study.step - REVIEW;
-        return if offset < INDEPENDENT.len() {
-            INDEPENDENT.get(offset)
-        } else {
-            TURNS.get(study.step - INDEPENDENT.len())
-        };
-    }
-    TURNS.get(study.step)
-}
-
 pub(crate) fn turn_for(study: &Study, member: &str) -> Option<&'static Turn> {
     if study.waiting_for.as_deref() == Some(member) {
-        next_turn(study).filter(|turn| turn.member == member)
+        next_turn(study).filter(|turn| turn_member(study, turn) == member)
     } else {
         None
     }
@@ -503,20 +416,24 @@ pub(crate) fn event_action(
     kind: RecordKind,
     confirmed: bool,
 ) -> (RecordKind, Option<u64>) {
-    let related = if matches!(kind, RecordKind::QaConfirmed | RecordKind::Rejected) {
+    let related = if matches!(kind, RecordKind::QaConfirmed | RecordKind::Rejected | RecordKind::Approved | RecordKind::Risk) {
         study
             .records
             .iter()
             .rev()
             .find(|row| row.kind == RecordKind::Proposal)
             .map(|row| row.id)
+    } else if kind == RecordKind::RiskHandled {
+        open_risk(study)
     } else {
         None
     };
     let kind = match kind {
+        RecordKind::RiskHandled if !confirmed => RecordKind::CheckResult,
         RecordKind::PilotPassed if !confirmed => RecordKind::PilotGap,
         RecordKind::QaConfirmed if !confirmed => RecordKind::Risk,
         RecordKind::Rejected if confirmed => RecordKind::Approved,
+        RecordKind::Approved if !confirmed => RecordKind::Rejected,
         other => other,
     };
     (kind, related)
@@ -530,13 +447,17 @@ pub(crate) fn validate_message(message: &str, criterion: &str) -> Result<()> {
 }
 
 #[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct Reply {
     message: String,
     #[serde(default)]
     confirmed: bool,
     #[serde(default)]
     criterion: String,
+    #[serde(default)]
+    requirements: Vec<String>,
+    #[serde(default)]
+    context_version: Option<u32>,
 }
 
 fn parse_reply(raw: &str) -> Result<Reply> {
@@ -580,17 +501,18 @@ async fn execute_turn(
         !saved.value.paused && !saved.value.completed,
         "Этот ход ожидает решение",
     )?;
-    let turn = next_turn(&saved.value)
+    let (turn, additional) = observed_step(&saved.value)
         .ok_or_else(|| Error::Conflict("Следующий ход недоступен".into()))?;
     let study = &mut saved.value;
-    if study.step == 2 {
+    if !study.case.kind.is_csv() && study.step == 2 {
         study.start_flash();
     }
+    let seat = turn_member(study, turn).to_owned();
     let observer = turn.member == "observer";
     let actor = if observer {
         None
     } else {
-        Some(study.member(turn.member)?.clone())
+        Some(study.member(&seat)?.clone())
     };
     if let Some(member) = actor
         .as_ref()
@@ -603,9 +525,6 @@ async fn execute_turn(
         study.append(system(&member.channel, RecordKind::Message, turn.topic));
         return Ok(Json(write(&state, saved).await?));
     }
-    let options = state.runtime_options.read().await.clone().ok_or_else(|| {
-        Error::Conflict("Проверьте вход и запуск Codex в настройках исполнителя".into())
-    })?;
     let channel = actor
         .as_ref()
         .map_or_else(|| String::from("platform"), |member| member.channel.clone());
@@ -618,7 +537,6 @@ async fn execute_turn(
     } else {
         Source::Agent
     };
-    let mut review = Vec::new();
     if turn.kind == RecordKind::Checkpoint {
         if study
             .records
@@ -631,14 +549,10 @@ async fn execute_turn(
                 "Контрольная точка согласования",
             ));
         }
-        review = warnings(&study.records);
     }
-    if turn.kind == RecordKind::Report {
-        review = warnings(&study.records);
-    }
+    let review = if observer { warnings(&study.records) } else { Vec::new() };
     let blind = turn.kind == RecordKind::IndependentDraft;
-    let reveal_drafts =
-        study.settings.collaboration == Collaboration::Independent && study.step >= 4;
+    let reveal_drafts = reveal_drafts(study);
     let relevant: Vec<_> = study
         .records
         .iter()
@@ -654,7 +568,7 @@ async fn execute_turn(
                 )
                 || matches!(
                     turn.kind,
-                    RecordKind::Rejected | RecordKind::QaConfirmed | RecordKind::PilotPassed
+                    RecordKind::Rejected | RecordKind::Approved | RecordKind::QaConfirmed | RecordKind::PilotPassed | RecordKind::RiskHandled
                 ) && matches!(
                     row.kind,
                     RecordKind::Proposal | RecordKind::QaConfirmed | RecordKind::Risk
@@ -667,17 +581,15 @@ async fn execute_turn(
         })
         .take(30)
         .collect();
-    let lead = if study.transferred {
-        "Developer 6"
-    } else {
-        "TechLead"
-    };
+    let lead = study.pilot.as_ref().and_then(|plan| study.member(&plan.lead).ok())
+        .map_or(if study.transferred { "Developer 6" } else { "TechLead" }, |member| member.name.as_str());
     let prompt = format!(
         "Учебное моделирование PolyMAS. Роль: {display}. Руководитель пилота: {lead}.\n\
          Работайте с данными сценария. Обсуждение и оценка, без действий во внешней инфраструктуре.\n\
          Кейс: {}\nКонтекст версии {}: {}\nКомандные роли и навыки: {}\nХод: {}\nЖурнал: {}\nПодтверждённые предупреждения: {}\n\
          Верните объект JSON без разметки с полями message (текст), confirmed (bool, \
-         для проверки и решения), criterion (код или описание критерия, если он реально применён).",
+         для проверки и решения), criterion (код или описание критерия, если он реально применён). \
+         Допустимые необязательные поля: requirements (коды учтённых условий), contextVersion (подтверждённая версия).",
         serde_json::to_string(&study.case)?,
         study.context_version,
         serde_json::to_string(&study.settings)?,
@@ -690,18 +602,6 @@ async fn execute_turn(
         serde_json::to_string(&relevant)?,
         serde_json::to_string(&review)?
     );
-    let root = state
-        .engine
-        .lock()
-        .await
-        .workspace
-        .root
-        .join("studies")
-        .join(&id)
-        .join(turn.member);
-    tokio::fs::create_dir_all(&root)
-        .await
-        .map_err(Error::from)?;
     let instructions = actor
         .as_ref()
         .map(|member| member.portrait.instructions())
@@ -709,7 +609,6 @@ async fn execute_turn(
         .flatten();
     let use_requested_profile = observer && !study.use_default_observer;
     let request = CodexRequest {
-        workspace: root,
         model: use_requested_profile.then(|| "gpt-6.2-sol".into()),
         model_reasoning_effort: use_requested_profile.then(|| "max".into()),
         service_tier: use_requested_profile.then(|| "ultrafast".into()),
@@ -719,12 +618,7 @@ async fn execute_turn(
         timeout_seconds: 110,
         ..Default::default()
     };
-    let (sender, mut events) = mpsc::channel(32);
-    let (_cancel, receiver) = watch::channel(false);
-    let drain = tokio::spawn(async move { while events.recv().await.is_some() {} });
-    let result = options.executor.execute(request, sender, receiver).await;
-    let _ = drain.await;
-    let reply = match result.and_then(|output| parse_reply(&output.output)) {
+    let reply = match execute_agent(&state, &id, &seat, request).await {
         Ok(reply) => reply,
         Err(error) if observer => {
             let code = if matches!(error, Error::Timeout(_)) {
@@ -740,8 +634,13 @@ async fn execute_turn(
         }
         Err(error) => return Err(error.into()),
     };
+    let mut reply = reply;
+    if study.case.kind.is_csv() {
+        apply_csv_reply(study, turn, &mut reply);
+    }
     let confirmed = reply.confirmed
-        && (turn.kind != RecordKind::PilotPassed || !reply.criterion.trim().is_empty());
+        && (!matches!(turn.kind, RecordKind::PilotPassed | RecordKind::RiskHandled)
+            || !reply.criterion.trim().is_empty());
     let (kind, related) = event_action(study, turn.kind, confirmed);
     if kind == RecordKind::Risk {
         study.phase = Phase::Storming;
@@ -750,7 +649,7 @@ async fn execute_turn(
     } else if kind == RecordKind::Proposal {
         study.phase = Phase::Performing;
     }
-    study.append(Record {
+    let event_id = study.append(Record {
         id: 0,
         at: String::new(),
         channel,
@@ -761,32 +660,35 @@ async fn execute_turn(
         related,
         criterion: reply.criterion,
     });
-    if matches!(turn.kind, RecordKind::Checkpoint | RecordKind::Report) {
-        for warning in review
-            .iter()
-            .filter(|candidate| {
-                !study.warnings.iter().any(|entry| {
-                    entry.code == candidate.code && entry.evidence == candidate.evidence
-                })
-            })
-            .cloned()
-            .collect::<Vec<_>>()
-        {
-            let mut record = system(
-                "platform",
-                RecordKind::Warning,
-                &format!(
-                    "WARNING {} · {} · события {:?}",
-                    warning.code, warning.title, warning.evidence
-                ),
-            );
-            record.source = Source::Observer;
-            record.actor = "ИИ-наблюдатель".into();
-            record.related = warning.evidence.first().copied();
-            record.criterion = warning.code.clone();
-            study.append(record);
+    if study.case.kind.is_csv() && turn.kind == RecordKind::Proposal && seat == "d1" {
+        if let Some(member) = study.members.iter_mut().find(|member| member.id == "d1") {
+            member.availability.available = false;
         }
-        study.warnings = review;
+        let mut event = system(
+            "product",
+            RecordKind::RoleGap,
+            "Developer 1 недоступен после первого предложения. Для выгрузки нужен другой исполнитель.",
+        );
+        event.related = Some(event_id);
+        event.criterion = "Выгрузка CSV".into();
+        study.append(event);
+    }
+    if !observer && study.transferred
+        && let Some(version) = reply.context_version
+    {
+            let (kind, message) = if version == study.context_version {
+                (RecordKind::ContextAcknowledged, "Участник подтвердил действующую версию задания")
+            } else {
+                (RecordKind::StaleContext, "Участник опирается на другую версию задания")
+            };
+            let mut context = system("pilot", kind, message);
+            context.related = Some(event_id);
+            context.criterion = format!("v{version}");
+            study.append(context);
+    }
+    let changed = refresh_warnings(study);
+    if observer {
+        study.review_pending = false;
         study.observer_status = if study.use_default_observer {
             "Ответ получен. Профиль Codex по умолчанию."
         } else {
@@ -794,16 +696,18 @@ async fn execute_turn(
         }.into();
         if turn.kind == RecordKind::Checkpoint {
             study.paused = study.mode != Mode::Baseline
-                && study
-                    .warnings
-                    .iter()
-                    .any(|entry| entry.code == "PSY-LEAD-01");
+                && study.warnings.iter().any(|entry| {
+                    matches!(entry.code.as_str(), "PSY-LEAD-01" | "PSY-ROLE-01" | "PSY-VOICE-01")
+                });
             if study.paused {
                 study.phase = Phase::Storming;
+                study.recommendation = study.suggest_pilot();
             } else if study.warnings.is_empty() {
                 study.observer_status += " · Решение обосновано или принято";
             }
         }
+    } else {
+        study.review_pending |= changed;
     }
     if turn.kind == RecordKind::Report {
         study.report = Some(reply.message);
@@ -811,12 +715,87 @@ async fn execute_turn(
         study.phase = Phase::Adjourning;
         study.close_flash();
     }
-    study.step += 1;
+    if !additional {
+        study.step += 1;
+    }
     let saved = write(&state, saved).await?;
     if saved.value.completed {
         let _ = report_bytes(&state, &saved.value).await;
     }
     Ok(Json(saved))
+}
+
+async fn execute_agent(
+    state: &AppState,
+    id: &str,
+    seat: &str,
+    mut request: CodexRequest,
+) -> Result<Reply> {
+    let options = state.runtime_options.read().await.clone().ok_or_else(|| {
+        Error::Conflict("Проверьте вход и запуск Codex в настройках исполнителя".into())
+    })?;
+    request.workspace = state.engine.lock().await.workspace.root
+        .join("studies").join(id).join(seat);
+    tokio::fs::create_dir_all(&request.workspace).await.map_err(Error::from)?;
+    let (sender, mut events) = mpsc::channel(32);
+    let (_cancel, receiver) = watch::channel(false);
+    let drain = tokio::spawn(async move { while events.recv().await.is_some() {} });
+    let result = options.executor.execute(request, sender, receiver).await;
+    let _ = drain.await;
+    parse_reply(&result?.output)
+}
+
+pub(crate) fn refresh_warnings(study: &mut Study) -> bool {
+    let findings = warnings(&study.records);
+    let known = |candidate: &polymas_core::team_study::Warning| study.warnings.iter().any(|entry| {
+        entry.code == candidate.code && entry.evidence == candidate.evidence
+    });
+    let added: Vec<_> = findings.iter().filter(|candidate| !known(candidate)).cloned().collect();
+    let changed = !added.is_empty() || findings.len() != study.warnings.len();
+    study.warnings = findings;
+    for warning in added {
+        let mut record = system("platform", RecordKind::Warning, &format!(
+            "WARNING {} · {} · события {:?}",
+            warning.code, warning.title, warning.evidence
+        ));
+        record.related = warning.evidence.first().copied();
+        record.criterion = warning.code;
+        study.append(record);
+    }
+    changed
+}
+
+fn open_risk(study: &Study) -> Option<u64> {
+    study.records.iter().rev().find(|row| row.kind == RecordKind::Risk
+        && !study.records.iter().any(|handled| handled.kind == RecordKind::RiskHandled
+            && handled.related == Some(row.id))).map(|row| row.id)
+}
+
+fn apply_csv_reply(study: &mut Study, turn: &Turn, reply: &mut Reply) {
+    if turn.kind == RecordKind::Approved {
+        study.csv_requirements = CSV_REQUIREMENTS.iter()
+            .filter(|code| reply.confirmed && reply.requirements.iter().any(|provided| provided.as_str() == **code))
+            .map(|code| (*code).into())
+            .collect();
+    }
+    let includes = |code: &str| study.csv_requirements.iter().any(|value| value == code);
+    if turn.kind == RecordKind::RiskHandled {
+        reply.confirmed &= includes("OWN_ACCOUNT") && open_risk(study).is_some();
+    }
+    if turn.kind == RecordKind::PilotPassed {
+        let (code, expected, observed) = if turn.topic.starts_with("Проверка MASK_EMAIL.") {
+            ("MASK_EMAIL", "m***@example.test", if includes("MASK_EMAIL") { "m***@example.test" } else { "mock@example.test" })
+        } else if turn.topic.starts_with("Проверка OWN_ACCOUNT.") {
+            ("OWN_ACCOUNT", "одна строка своего аккаунта", if includes("OWN_ACCOUNT") && open_risk(study).is_none() {
+                "одна строка своего аккаунта"
+            } else { "граница доступа не подтверждена" })
+        } else {
+            ("BACKGROUND_10000", "фоновая задача", if includes("BACKGROUND_10000") { "фоновая задача" } else { "синхронный ответ" })
+        };
+        reply.confirmed = observed == expected;
+        reply.criterion = code.into();
+        reply.message = format!("Синтетический пример {code}. Ожидалось: {expected}. Модель плана дала: {observed}.");
+    }
 }
 
 async fn report_bytes(state: &AppState, study: &Study) -> Result<Vec<u8>> {

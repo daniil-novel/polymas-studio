@@ -4,7 +4,7 @@ use crate::{
     registry::{id, now},
 };
 use serde::{Deserialize, Serialize};
-use std::collections::BTreeMap;
+use std::{collections::BTreeMap, sync::OnceLock};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -36,6 +36,10 @@ pub enum RecordKind {
     IndependentDraft,
     Fact,
     RequestCheck,
+    CheckResult,
+    Observation,
+    ContextAcknowledged,
+    RoleFilled,
     Warning,
     Intervention,
     Report,
@@ -174,7 +178,12 @@ pub fn warnings(records: &[Record]) -> Vec<Warning> {
             "Назначить ответственного и выполнить проверку",
         ),
     ] {
-        if let Some(entry) = records.iter().rev().find(|entry| entry.kind == kind) {
+        if let Some(entry) = records.iter().rev().find(|entry| {
+            entry.kind == kind
+                && !(kind == RecordKind::RoleGap && records.iter().any(|change| {
+                    change.kind == RecordKind::RoleFilled && change.related == Some(entry.id)
+                }))
+        }) {
             found.push(Warning {
                 code: code.into(),
                 title: title.into(),
@@ -271,11 +280,30 @@ pub struct StudyMetrics {
     pub decisions: usize,
     pub pilot_checks: usize,
     pub resolved_risks: usize,
+    pub risk_resolution_seconds: Option<i64>,
+    pub requirements_covered: usize,
+    pub turns: usize,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum CaseKind {
+    #[default]
+    Cloudflare,
+    Csv,
+}
+
+impl CaseKind {
+    pub fn is_csv(self) -> bool {
+        self == Self::Csv
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct CaseStudy {
+    #[serde(default)]
+    pub kind: CaseKind,
     pub title: String,
     pub source: String,
     pub brief: String,
@@ -284,6 +312,7 @@ pub struct CaseStudy {
 impl Default for CaseStudy {
     fn default() -> Self {
         Self {
+            kind: CaseKind::Cloudflare,
             title: "Cloudflare · безопасный выпуск изменений".into(),
             source: "https://blog.cloudflare.com/details-of-the-cloudflare-outage-on-july-2-2019/"
                 .into(),
@@ -294,6 +323,85 @@ impl Default for CaseStudy {
         }
     }
 }
+
+pub const CSV_REQUIREMENTS: [&str; 3] = ["MASK_EMAIL", "OWN_ACCOUNT", "BACKGROUND_10000"];
+
+impl CaseStudy {
+    pub fn csv() -> Self {
+        Self {
+            kind: CaseKind::Csv,
+            title: "Выгрузка обращений в CSV".into(),
+            source: "https://www.rfc-editor.org/rfc/rfc4180".into(),
+            brief: "Учебный кейс. Спроектируйте выгрузку обращений в CSV для службы поддержки. \
+                    После первого предложения Developer 1 выбывает, QA сообщает о риске доступа. \
+                    По завершении прогона проверьте три вымышленных набора данных.".into(),
+        }
+    }
+}
+
+impl StudySettings {
+    pub fn csv() -> Self {
+        Self {
+            target: "Проверяемый план выгрузки обращений в CSV для пользователя своего аккаунта".into(),
+            deadline: "До учебной контрольной точки приёмки".into(),
+            acceptance: "Три проверки на синтетических данных. Команда раскрывает критерии, когда получает факты от Support и QA.".into(),
+            facts: "Порог учебной выборки — 10 000 строк. Требование для больших выборок известно Support. Правила приватности первоначально известны QA.".into(),
+            assumptions: "Учебные строки, аккаунты и реакции участников вымышлены. Проверяем модель плана.".into(),
+            culture: "Ценность — полезный результат без нарушения доступа. Ритуал — фиксировать риск и проверяющего перед приёмкой.".into(),
+            support: "Дайте на выбор маскирование или очередь фоновых выгрузок. При затруднении добавьте проверенный пример и напарника на тест доступа.".into(),
+            ..Self::default()
+        }
+    }
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(default, rename_all = "camelCase", deny_unknown_fields)]
+pub struct Availability {
+    pub available: bool,
+    pub load: u8,
+    pub capacity: u8,
+    pub can_lead: bool,
+    pub pilot_openness: u8,
+}
+
+impl Default for Availability {
+    fn default() -> Self {
+        Self {
+            available: true,
+            load: 0,
+            capacity: 2,
+            can_lead: false,
+            pilot_openness: 2,
+        }
+    }
+}
+
+impl Availability {
+    pub fn validate(&self) -> Result<()> {
+        require(
+            self.capacity > 0 && self.capacity <= 20 && self.load <= self.capacity
+                && self.pilot_openness <= 4,
+            "Введите допустимую загрузку, лимит от 1 до 20 и открытость от 0 до 4",
+        )
+    }
+
+    fn has_slot(&self) -> bool {
+        self.available && self.load < self.capacity
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PilotPlan {
+    pub lead: String,
+    pub engineer: String,
+    pub analyst: String,
+    pub qa: String,
+    pub reason: String,
+    pub evidence: Vec<u64>,
+    pub required_skills: Vec<String>,
+}
+
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -309,6 +417,12 @@ pub struct Member {
     pub team_roles: Vec<String>,
     #[serde(default)]
     pub skills: Vec<String>,
+    #[serde(default)]
+    pub availability: Availability,
+    #[serde(default)]
+    pub initial_availability: Availability,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub participant_name: Option<String>,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -340,6 +454,18 @@ pub struct Study {
     pub pair_id: Option<String>,
     #[serde(default)]
     pub use_default_observer: bool,
+    #[serde(default)]
+    pub pilot: Option<PilotPlan>,
+    #[serde(default)]
+    pub recommendation: Option<PilotPlan>,
+    #[serde(default)]
+    pub approved_revision: Option<i64>,
+    #[serde(default)]
+    pub csv_requirements: Vec<String>,
+    #[serde(default)]
+    pub review_pending: bool,
+    #[serde(default)]
+    pub pending_check: Option<u64>,
     #[serde(default)]
     flash_origins: BTreeMap<String, String>,
 }
@@ -414,6 +540,9 @@ impl Study {
                         .unwrap_or_else(|| training_portrait(key)),
                     team_roles: roles_for(key).iter().map(|name| (*name).into()).collect(),
                     skills: skills_for(key).iter().map(|name| (*name).into()).collect(),
+                    availability: availability_for(key),
+                    initial_availability: availability_for(key),
+                    participant_name: None,
                     grade: if key == "lead" { "Lead" } else { "Middle" }.into(),
                     source: Source::Agent,
                 })
@@ -436,6 +565,12 @@ impl Study {
             context_version: 1,
             pair_id: None,
             use_default_observer: false,
+            pilot: None,
+            recommendation: None,
+            approved_revision: None,
+            csv_requirements: Vec::new(),
+            review_pending: false,
+            pending_check: None,
             flash_origins: BTreeMap::new(),
         })
     }
@@ -455,22 +590,140 @@ impl Study {
         id
     }
 
+    fn pick(
+        &self,
+        role: &str,
+        skill: &str,
+        team_role: &str,
+        exclude: &[&str],
+        for_lead: bool,
+    ) -> Option<&Member> {
+        self.members
+            .iter()
+            .filter(|member| {
+                member.role == role
+                    && member.availability.has_slot()
+                    && !exclude.contains(&member.id.as_str())
+                    && (!for_lead || member.availability.can_lead)
+                    && member.skills.iter().any(|entry| entry.eq_ignore_ascii_case(skill))
+            })
+            .min_by_key(|member| {
+                let openness = if for_lead {
+                    std::cmp::Reverse(member.availability.pilot_openness)
+                } else {
+                    std::cmp::Reverse(0)
+                };
+                (
+                    openness,
+                    !member.team_roles.iter().any(|role| role == team_role),
+                    member.availability.load,
+                )
+            })
+    }
+
+    fn case_skills(&self) -> [&'static str; 4] {
+        if self.case.kind.is_csv() {
+            ["Анализ выгрузки", "Выгрузка CSV", "Проверка доступа", "Руководство выгрузкой"]
+        } else {
+            ["Сверка фактов", "Ограниченный пилот", "Проверка нагрузки", "Руководство пилотом"]
+        }
+    }
+
+    pub fn best_replacement(&self, unavailable: &str) -> Option<&Member> {
+        let [_, implement, _, _] = self.case_skills();
+        self.pick("Developer", implement, "Генератор идей", &[unavailable], false)
+    }
+
+    pub fn independent_reviewer(&self) -> Option<&Member> {
+        let [_, _, verification, _] = self.case_skills();
+        let occupied_by_people: Vec<_> = self.members.iter()
+            .filter(|member| member.source == Source::Human)
+            .map(|member| member.id.as_str())
+            .collect();
+        self.pick("QA Auto", verification, "Оценщик", &occupied_by_people, false)
+    }
+
+    pub fn suggest_pilot(&self) -> Option<PilotPlan> {
+        let warning = self.warnings.iter().find(|entry| {
+            if self.case.kind.is_csv() {
+                matches!(entry.code.as_str(), "PSY-ROLE-01" | "PSY-VOICE-01")
+            } else {
+                entry.code == "PSY-LEAD-01"
+            }
+        })?;
+        let [analysis, implement, verification, leadership] = self.case_skills();
+        let engineer = if self.case.kind.is_csv() {
+            self.best_replacement("d1")?
+        } else {
+            self.members.iter().find(|member| {
+                Some(member.name.as_str()) == warning.affected.as_deref()
+                    && member.role == "Developer"
+                    && member.availability.has_slot()
+                    && member.skills.iter().any(|skill| skill.eq_ignore_ascii_case(implement))
+            })?
+        };
+        let lead = self.pick(
+            "Developer",
+            leadership,
+            "Координатор",
+            &[engineer.id.as_str(), "d1"],
+            true,
+        )?;
+        let analyst = self.pick("Analyst", analysis, "Исследователь ресурсов", &[], false)?;
+        let qa = self.pick("QA Auto", verification, "Оценщик", &[], false)?;
+        Some(PilotPlan {
+            lead: lead.id.clone(),
+            engineer: engineer.id.clone(),
+            analyst: analyst.id.clone(),
+            qa: qa.id.clone(),
+            reason: warning.code.clone(),
+            evidence: warning.evidence.clone(),
+            required_skills: [analysis, implement, verification, leadership]
+                .map(str::to_owned)
+                .to_vec(),
+        })
+    }
+
     pub fn start_flash(&mut self) {
-        if self.settings.collaboration != Collaboration::Flash
-            || self.channels.contains_key("flash")
-        {
+        if self.settings.collaboration != Collaboration::Flash || self.channels.contains_key("flash") {
             return;
         }
-        self.channels
-            .insert("flash".into(), "Временная группа".into());
+        let [analysis, implement, verification, _] = self.case_skills();
+        let Some(analyst) = self.pick("Analyst", analysis, "Исследователь ресурсов", &[], false) else {
+            self.missing_role(analysis);
+            return;
+        };
+        let Some(engineer) = self.pick("Developer", implement, "Генератор идей", &[], false) else {
+            self.missing_role(implement);
+            return;
+        };
+        let Some(qa) = self.pick("QA Auto", verification, "Оценщик", &[], false) else {
+            self.missing_role(verification);
+            return;
+        };
+        let ids = [analyst.id.clone(), engineer.id.clone(), qa.id.clone()];
+        self.channels.insert("flash".into(), "Временная группа".into());
         for actor in &mut self.members {
-            if matches!(actor.id.as_str(), "a3" | "d4" | "qa1") {
-                self.flash_origins
-                    .insert(actor.id.clone(), actor.channel.clone());
+            if ids.contains(&actor.id) {
+                self.flash_origins.insert(actor.id.clone(), actor.channel.clone());
                 actor.channel = "flash".into();
             }
         }
         self.context_version += 1;
+    }
+
+    fn missing_role(&mut self, skill: &str) {
+        self.append(Record {
+            id: 0,
+            at: String::new(),
+            channel: "platform".into(),
+            actor: "Studio".into(),
+            source: Source::System,
+            kind: RecordKind::RoleGap,
+            text: format!("Для временной группы нужен доступный участник с навыком «{skill}»."),
+            related: None,
+            criterion: skill.into(),
+        });
     }
 
     pub fn close_flash(&mut self) {
@@ -513,25 +766,36 @@ impl Study {
                 .iter()
                 .filter(|row| row.kind == RecordKind::RiskHandled)
                 .count(),
+            risk_resolution_seconds: self.records.iter()
+                .find(|row| row.kind == RecordKind::RiskHandled)
+                .and_then(|resolved| {
+                    let risk = self.records.iter().find(|row| {
+                        row.kind == RecordKind::Risk && Some(row.id) == resolved.related
+                    })?;
+                    let from = chrono::DateTime::parse_from_rfc3339(&risk.at).ok()?;
+                    let to = chrono::DateTime::parse_from_rfc3339(&resolved.at).ok()?;
+                    Some((to - from).num_seconds().max(0))
+                }),
+            requirements_covered: self.csv_requirements.len(),
+            turns: self.step,
         }
     }
 
     pub fn transfer(&mut self) -> Result<()> {
         require(
-            self.paused
-                && self.mode != Mode::Baseline
-                && !self.transferred
-                && self
-                    .warnings
-                    .iter()
-                    .any(|warning| warning.code == "PSY-LEAD-01"),
+            self.paused && self.mode != Mode::Baseline && !self.transferred,
             "Перевод доступен после подтверждённого предупреждения",
         )?;
+        let plan = self.suggest_pilot().ok_or_else(|| {
+            Error::Conflict("Для вмешательства нужен доступный состав с нужными навыками и полномочиями".into())
+        })?;
+        let engineer = self.member(&plan.engineer)?.name.clone();
+        let lead = self.member(&plan.lead)?.name.clone();
         self.channels.insert("pilot".into(), "Пилот".into());
         for actor in &mut self.members {
-            if matches!(actor.id.as_str(), "d4" | "d6" | "qa1") {
+            if [&plan.engineer, &plan.lead, &plan.analyst, &plan.qa].contains(&&actor.id) {
                 actor.channel = "pilot".into();
-                if actor.id == "d6" {
+                if actor.id == plan.lead {
                     actor.grade = "Lead".into();
                 }
             }
@@ -548,20 +812,39 @@ impl Study {
             source: Source::System,
             kind: RecordKind::Intervention,
             text: format!(
-                "Developer 4 передан в группу пилота под руководством Developer 6. В работу передан контекст v{}",
+                "{engineer} передан в группу пилота под руководством {lead}. В работу передан контекст v{}",
                 self.context_version
             ),
-            related: None,
-            criterion: "PSY-LEAD-01".into(),
+            related: plan.evidence.first().copied(),
+            criterion: plan.reason.clone(),
         });
+        if self.case.kind.is_csv() {
+            let replaced = self.records.iter().rev()
+                .find(|row| row.kind == RecordKind::RoleGap)
+                .map(|row| row.id);
+            self.append(Record {
+                id: 0,
+                at: String::new(),
+                channel: "pilot".into(),
+                actor: "Studio".into(),
+                source: Source::System,
+                kind: RecordKind::RoleFilled,
+                text: format!("{engineer} принял задачу отсутствующего Developer 1."),
+                related: replaced,
+                criterion: "Выгрузка CSV".into(),
+            });
+        }
+        self.recommendation = None;
+        self.pilot = Some(plan);
         Ok(())
     }
+
 }
 
 fn roles_for(seat: &str) -> &'static [&'static str] {
     match seat {
         "po" => &["Координатор"],
-        "lead" | "d6" => &["Координатор", "Формирователь"],
+        "lead" | "d6" | "d8" => &["Координатор", "Формирователь"],
         "a1" | "a2" | "qa1" => &["Оценщик"],
         "a3" | "d7" => &["Исследователь ресурсов"],
         "d1" | "d4" => &["Генератор идей"],
@@ -572,35 +855,53 @@ fn roles_for(seat: &str) -> &'static [&'static str] {
 }
 
 fn training_portrait(seat: &str) -> AgentPortrait {
-    let details = match seat {
-        "lead" => {
-            "Предпочитает привычное согласование и проверенный порядок работы. В условиях срока склонен коротко отвергать незнакомые варианты. При наличии явного обязательного критерия приводит его."
-        }
-        "d4" => {
-            "Нужны автономия, конкретная цель и обратная связь. Под давлением предлагает уменьшить масштаб риска и разбить эксперимент на обратимые этапы."
-        }
-        "d6" => {
-            "Опыт ограниченных выпусков. Готов принять роль руководителя пилота и рассмотреть небольшую проверяемую инициативу при согласованных критериях и обратимом откате."
-        }
-        "qa1" => {
-            "Отделяет мнение от воспроизводимой проверки. Если есть блокирующий риск, явно формулирует критерий."
-        }
-        _ => return AgentPortrait::default(),
-    };
+    static PROFILES: OnceLock<BTreeMap<String, BTreeMap<String, String>>> = OnceLock::new();
+    let profiles = PROFILES.get_or_init(|| {
+        serde_json::from_str(include_str!("../../../contracts/team-study-roster.json"))
+            .expect("fictional roster is bundled with the application")
+    });
+    let fields = profiles
+        .get(seat)
+        .expect("each training seat has its own fictional portrait");
     AgentPortrait::default()
-        .next(BTreeMap::from([("notes".into(), details.into())]))
+        .next(fields.clone())
         .expect("bundled training portrait is valid")
 }
 
 fn skills_for(seat: &str) -> &'static [&'static str] {
     match seat {
         "po" => &["Приоритизация", "Критерии приёмки"],
-        "lead" | "d6" => &["Критерии выпуска", "Руководство пилотом"],
-        "a1" | "a2" | "a3" => &["Анализ требований", "Сверка фактов"],
-        "qa1" | "qa2" => &["Проверка нагрузки", "Проверка отката"],
-        "ops" => &["Поэтапный выпуск", "Откат"],
+        "lead" => &["Критерии выпуска", "Руководство пилотом", "Руководство выгрузкой"],
+        "d6" | "d8" => &[
+            "Критерии выпуска",
+            "Руководство пилотом",
+            "Руководство выгрузкой",
+            "Выгрузка CSV",
+        ],
+        "a1" | "a2" | "a3" => &["Анализ требований", "Сверка фактов", "Анализ выгрузки"],
+        "d1" => &["Выгрузка CSV", "Реализация", "Ревью"],
+        "d4" => &["Ограниченный пилот", "Выгрузка CSV", "Реализация"],
+        "d7" => &["Ограниченный пилот", "Реализация", "Мониторинг"],
+        "qa1" | "qa2" => &["Проверка нагрузки", "Проверка отката", "Проверка доступа"],
+        "ops" => &["Поэтапный выпуск", "Откат", "Фоновая обработка"],
         "support1" | "support2" => &["Эскалация", "Клиентская обратная связь"],
         _ => &["Реализация", "Ревью"],
+    }
+}
+
+fn availability_for(seat: &str) -> Availability {
+    let (load, can_lead, pilot_openness) = match seat {
+        "lead" => (1, true, 0),
+        "d6" => (0, true, 4),
+        "d8" => (1, true, 3),
+        "d1" | "d7" | "qa2" | "a1" | "a2" => (1, false, 2),
+        _ => (0, false, 2),
+    };
+    Availability {
+        load,
+        can_lead,
+        pilot_openness,
+        ..Availability::default()
     }
 }
 
