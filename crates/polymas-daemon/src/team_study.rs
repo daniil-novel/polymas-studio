@@ -541,7 +541,8 @@ async fn execute_turn(
     let (turn, additional) = observed_step(&saved.value)
         .ok_or_else(|| Error::Conflict("Следующий ход недоступен".into()))?;
     let study = &mut saved.value;
-    if !study.case.kind.is_csv() && study.step == 2 {
+    let flash_start = if study.case.kind.is_csv() { 4 } else { 2 };
+    if !additional && study.step == flash_start {
         study.start_flash();
     }
     let seat = turn_member(study, turn).to_owned();
