@@ -245,7 +245,10 @@ impl Default for StudySettings {
 
 impl StudySettings {
     pub fn validate(&self) -> Result<()> {
-        require(self.acceptance.len() <= 4000, "Критерии приёмки превышают предел")?;
+        require(
+            self.acceptance.len() <= 4000,
+            "Критерии приёмки превышают предел",
+        )?;
         for text in [
             &self.target,
             &self.deadline,
@@ -468,6 +471,8 @@ pub struct Study {
     #[serde(default)]
     pub review_pending: bool,
     #[serde(default)]
+    roster_revision: u8,
+    #[serde(default)]
     pub pending_check: Option<u64>,
     #[serde(default)]
     flash_origins: BTreeMap<String, String>,
@@ -573,9 +578,38 @@ impl Study {
             approved_revision: None,
             csv_requirements: Vec::new(),
             review_pending: false,
+            roster_revision: 1,
             pending_check: None,
             flash_origins: BTreeMap::new(),
         })
+    }
+
+    pub fn restore_assignment_defaults(&mut self) {
+        if self.roster_revision != 0 {
+            return;
+        }
+        for member in &mut self.members {
+            member.availability = availability_for(&member.id);
+            member.initial_availability.clone_from(&member.availability);
+            if member
+                .skills
+                .iter()
+                .map(String::as_str)
+                .eq(legacy_skills(&member.id).iter().copied())
+            {
+                member.skills = skills_for(&member.id)
+                    .iter()
+                    .map(|skill| (*skill).into())
+                    .collect();
+            }
+            if member.portrait.version == 0 && member.portrait.fields.is_empty() {
+                member.portrait = training_portrait(&member.id);
+            }
+        }
+        self.roster_revision = 1;
+        if self.paused {
+            self.recommendation = self.suggest_pilot();
+        }
     }
 
     pub fn member(&self, key: &str) -> Result<&Member> {
@@ -934,6 +968,18 @@ fn skills_for(seat: &str) -> &'static [&'static str] {
         "d7" => &["Ограниченный пилот", "Реализация", "Мониторинг"],
         "qa1" | "qa2" => &["Проверка нагрузки", "Проверка отката", "Проверка доступа"],
         "ops" => &["Поэтапный выпуск", "Откат", "Фоновая обработка"],
+        "support1" | "support2" => &["Эскалация", "Клиентская обратная связь"],
+        _ => &["Реализация", "Ревью"],
+    }
+}
+
+fn legacy_skills(seat: &str) -> &'static [&'static str] {
+    match seat {
+        "po" => &["Приоритизация", "Критерии приёмки"],
+        "lead" | "d6" => &["Критерии выпуска", "Руководство пилотом"],
+        "a1" | "a2" | "a3" => &["Анализ требований", "Сверка фактов"],
+        "qa1" | "qa2" => &["Проверка нагрузки", "Проверка отката"],
+        "ops" => &["Поэтапный выпуск", "Откат"],
         "support1" | "support2" => &["Эскалация", "Клиентская обратная связь"],
         _ => &["Реализация", "Ревью"],
     }

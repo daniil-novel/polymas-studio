@@ -112,7 +112,11 @@ test('a participant signs in with a local test account and submits a scoped resu
   await expect(employee.getByRole('heading', { name: 'Учебный аккаунт PolyMAS' })).toBeVisible();
   await employee.getByLabel('Учебный логин').fill('demo.participant');
   await employee.getByLabel('Учебный код входа').fill('wrong-demo-code');
-  await employee.getByRole('button', { name: 'Войти в учебный аккаунт' }).click();
+  const [rejectedLogin] = await Promise.all([
+    employee.waitForResponse((response) => response.url().endsWith('/demo/sign-in')),
+    employee.getByRole('button', { name: 'Войти в учебный аккаунт' }).click(),
+  ]);
+  expect(rejectedLogin.status()).toBe(401);
   await expect(employee.getByRole('alert')).toHaveText('Проверьте учебный логин и код.');
   expect((await context.request.get(endpoint)).status()).toBe(401);
   await employee.getByLabel('Учебный логин').fill('demo.participant');

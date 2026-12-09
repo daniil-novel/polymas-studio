@@ -48,8 +48,8 @@ fn reply(request: &CodexRequest) -> Result<Value> {
         .find_map(|line| line.strip_prefix("Ход: "))
         .unwrap_or_default();
     let csv = prompt.contains("\"kind\":\"csv\"");
-    let adjusted = prompt.contains("\"kind\":\"intervention\"")
-        && prompt.contains("\"channel\":\"pilot\"");
+    let adjusted =
+        prompt.contains("\"kind\":\"intervention\"") && prompt.contains("\"channel\":\"pilot\"");
     if topic.starts_with("Выберите план CSV.") {
         let requirements = if adjusted {
             vec!["MASK_EMAIL", "OWN_ACCOUNT", "BACKGROUND_10000"]

@@ -131,3 +131,42 @@ fn temporary_team_selects_another_qa_when_the_default_lacks_the_required_skill()
     assert_eq!(study.member("qa2").unwrap().channel, "flash");
     assert_eq!(study.member("qa1").unwrap().channel, "operations");
 }
+
+#[test]
+fn legacy_run_rebuilds_default_eligibility_without_replacing_custom_skills() {
+    use polymas_core::team_study::{CaseStudy, Mode, Study, Warning};
+    use serde_json::json;
+
+    let mut previous = serde_json::to_value(
+        Study::new(CaseStudy::default(), Mode::Intervention, &Default::default()).unwrap(),
+    )
+    .unwrap();
+    previous.as_object_mut().unwrap().remove("rosterRevision");
+    for member in previous["members"].as_array_mut().unwrap() {
+        let id = member["id"].as_str().unwrap();
+        match id {
+            "d4" => member["skills"] = json!(["Реализация", "Ревью"]),
+            "d6" => member["skills"] = json!(["Критерии выпуска", "Руководство пилотом"]),
+            "d1" => member["skills"] = json!(["Мой пользовательский навык"]),
+            _ => {}
+        }
+        member.as_object_mut().unwrap().remove("availability");
+        member.as_object_mut().unwrap().remove("initialAvailability");
+    }
+    let mut restored: Study = serde_json::from_value(previous).unwrap();
+    restored.paused = true;
+    restored.warnings.push(Warning {
+        code: "PSY-LEAD-01".into(),
+        title: "Требуется выбор".into(),
+        theory: String::new(),
+        action: String::new(),
+        evidence: vec![],
+        affected: Some("Developer 4".into()),
+    });
+    restored.restore_assignment_defaults();
+    assert_eq!(restored.recommendation.as_ref().unwrap().lead, "d6");
+    assert_eq!(
+        restored.member("d1").unwrap().skills,
+        vec!["Мой пользовательский навык"]
+    );
+}

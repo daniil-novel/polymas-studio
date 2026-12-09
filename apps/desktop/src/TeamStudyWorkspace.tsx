@@ -490,7 +490,7 @@ export function TeamStudyWorkspace({ client, ready }: { client: ApiClient; ready
           <table>
             <thead><tr><th>Участник</th><th>Подкоманда</th><th>Командные роли</th><th>Навыки</th><th>Загрузка</th><th>Портрет</th></tr></thead>
             <tbody>{study.members.map((member) => <tr key={member.id}>
-              <th>{participantLabel(member)}<small>{member.name}{member.portrait.fields.age && ' · ' + member.portrait.fields.age + ' лет'}</small></th>
+              <th>{participantLabel(member)}<small>{member.name}{member.portrait.fields.age && ' · ' + 'Возраст ' + member.portrait.fields.age}</small></th>
               <td>{study.channels[member.channel]}</td>
               <td>{member.teamRoles.join(', ')}</td><td>{member.skills.join(', ')}</td>
               <td>{member.availability.available ? member.availability.load + ' / ' + member.availability.capacity : 'Недоступен'}</td>

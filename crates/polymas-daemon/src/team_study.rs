@@ -83,7 +83,7 @@ async fn create(
     let pair_id = input.copy_from.clone();
     let mut copied_members = Vec::new();
     if let Some(from) = input.copy_from {
-        let saved = engine
+        let mut saved = engine
             .workspace
             .db
             .get::<Study>(RUNS, &from)?
@@ -92,6 +92,7 @@ async fn create(
             saved.value.case == input.case,
             "Для сравнения нужен один кейс",
         )?;
+        saved.value.restore_assignment_defaults();
         settings = saved.value.settings;
         copied_members = saved.value.members;
         for member in &copied_members {
@@ -140,14 +141,16 @@ async fn create(
 }
 
 pub(crate) async fn read(state: &AppState, id: &str) -> Result<Stored<Study>> {
-    state
+    let mut saved = state
         .engine
         .lock()
         .await
         .workspace
         .db
-        .get(RUNS, id)?
-        .ok_or_else(|| Error::NotFound("Прогон не найден".into()))
+        .get::<Study>(RUNS, id)?
+        .ok_or_else(|| Error::NotFound("Прогон не найден".into()))?;
+    saved.value.restore_assignment_defaults();
+    Ok(saved)
 }
 
 #[derive(Deserialize)]
@@ -817,8 +820,12 @@ pub(crate) fn apply_member_event(study: &mut Study, seat: &str, kind: RecordKind
     } else if kind == RecordKind::Proposal && open_risk(study).is_none() {
         study.phase = Phase::Performing;
     }
-    if kind == RecordKind::Proposal && study.settings.acceptance.trim().is_empty()
-        && !study.records.iter().any(|row| row.kind == RecordKind::GoalGap)
+    if kind == RecordKind::Proposal
+        && study.settings.acceptance.trim().is_empty()
+        && !study
+            .records
+            .iter()
+            .any(|row| row.kind == RecordKind::GoalGap)
     {
         let mut missing = system(
             "product",
@@ -829,15 +836,24 @@ pub(crate) fn apply_member_event(study: &mut Study, seat: &str, kind: RecordKind
         study.append(missing);
     }
     if study.case.kind.is_csv() && kind == RecordKind::Approved {
-        let missing: Vec<_> = CSV_REQUIREMENTS.iter()
-            .filter(|code| !study.csv_requirements.iter().any(|entry| entry.as_str() == **code))
+        let missing: Vec<_> = CSV_REQUIREMENTS
+            .iter()
+            .filter(|code| {
+                !study
+                    .csv_requirements
+                    .iter()
+                    .any(|entry| entry.as_str() == **code)
+            })
             .copied()
             .collect();
         if !missing.is_empty() {
             let mut gap = system(
                 "platform",
                 RecordKind::DecisionGap,
-                &format!("В согласованном плане отсутствуют критерии {}.", missing.join(", ")),
+                &format!(
+                    "В согласованном плане отсутствуют критерии {}.",
+                    missing.join(", ")
+                ),
             );
             gap.related = Some(event_id);
             gap.criterion = missing.join(", ");

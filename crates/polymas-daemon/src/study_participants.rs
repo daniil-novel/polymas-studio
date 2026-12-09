@@ -247,11 +247,12 @@ async fn membership(
         .value
         .get(&subject.0)
         .ok_or_else(|| Error::Denied("Место для аккаунта не назначено".into()))?;
-    let study = engine
+    let mut study = engine
         .workspace
         .db
-        .get(team_study::RUNS, id)?
+        .get::<polymas_core::team_study::Study>(team_study::RUNS, id)?
         .ok_or_else(|| Error::NotFound("Прогон не найден".into()))?;
+    study.value.restore_assignment_defaults();
     Ok((saved.revision, member.clone(), study))
 }
 

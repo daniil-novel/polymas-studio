@@ -49,7 +49,7 @@ function send(res, status, body, type = 'text/plain; charset=utf-8') {
     'content-type': type,
     'cache-control': 'no-store',
     'x-content-type-options': 'nosniff',
-    'referrer-policy': 'no-referrer',
+    'referrer-policy': 'same-origin',
     'content-security-policy': "default-src 'none'; form-action 'self'; frame-ancestors 'none'; style-src 'unsafe-inline'",
   });
   res.end(body);
@@ -59,7 +59,7 @@ function redirect(res, path, cookie) {
   res.writeHead(303, {
     location: path,
     'cache-control': 'no-store',
-    'referrer-policy': 'no-referrer',
+    'referrer-policy': 'same-origin',
     ...(cookie ? { 'set-cookie': cookie } : {}),
   });
   res.end();
@@ -119,7 +119,7 @@ function relay(req, res, daemonPort, origin, relayKey, profile, body) {
     res.writeHead(incoming.statusCode ?? 502, {
       ...incoming.headers,
       'cache-control': 'no-store',
-      'referrer-policy': 'no-referrer',
+      'referrer-policy': 'same-origin',
     });
     incoming.pipe(res);
   });
